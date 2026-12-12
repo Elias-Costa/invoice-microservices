@@ -13,6 +13,7 @@ import dev.eliascosta.invoice.common.messaging.ProcessedEventEntity;
 import dev.eliascosta.invoice.common.messaging.ProcessedEventGuard;
 import dev.eliascosta.invoice.common.messaging.ProcessedEventId;
 import dev.eliascosta.invoice.common.messaging.ProcessedEventRepository;
+import dev.eliascosta.invoice.common.testsupport.TestDatabase;
 import dev.eliascosta.invoice.samplemessaging.OrderEventsListener;
 import dev.eliascosta.invoice.samplemessaging.OrderEventsListener.OrderPlaced;
 import dev.eliascosta.invoice.samplemessaging.SampleMessagingApplication;
@@ -20,7 +21,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.nio.charset.StandardCharsets;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -43,7 +43,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
@@ -51,17 +50,17 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * End-to-end contract of the transactional outbox, the consumer-side deduplication and the Kafka
  * base configuration (RNF-ARC-05, RNF-RES-02, RNF-RES-03, RN-17, requisitos.md §8.7/§8.11,
- * modelo-de-dados.md §6.1/§6.2/§12, D-015, D-016, D-017) against a real PostgreSQL with the
- * reference DDL and a real Kafka (KRaft).
+ * modelo-de-dados.md §6.1/§6.2/§12, D-015, D-016, D-017) against a real PostgreSQL or MySQL with
+ * the reference DDL ({@link TestDatabase}, D-077) and a real Kafka (KRaft).
  *
  * <p>The application under test is {@link SampleMessagingApplication}, outside {@code
  * dev.eliascosta.invoice.common}: the outbox, the guard, the codec, the error handler and the
@@ -75,6 +74,8 @@ import tools.jackson.databind.json.JsonMapper;
       "spring.jpa.hibernate.ddl-auto=validate",
       "spring.jpa.open-in-view=false",
       "spring.jpa.properties.hibernate.jdbc.time_zone=UTC",
+      // PostgreSQL's default; MySQL's is REPEATABLE READ (D-073)
+      "spring.datasource.hikari.transaction-isolation=TRANSACTION_READ_COMMITTED",
       "spring.kafka.consumer.auto-offset-reset=earliest",
       "invoice.kafka.topics[0].name=" + OrderEventsListener.TOPIC,
       "invoice.kafka.topics[0].partitions=3",
@@ -87,8 +88,7 @@ import tools.jackson.databind.json.JsonMapper;
 class OutboxMessagingIT {
 
   @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withInitScript("db/technical_tables.sql");
+  static final JdbcDatabaseContainer<?> database = TestDatabase.container();
 
   @Container @ServiceConnection
   static final KafkaContainer kafka = new KafkaContainer("apache/kafka-native:4.2.1");
@@ -113,7 +113,6 @@ class OutboxMessagingIT {
   @Autowired private KafkaTemplate<String, String> kafkaTemplate;
   @Autowired private KafkaAdmin kafkaAdmin;
   @Autowired private EntityManager entityManager;
-  @Autowired private JdbcTemplate jdbc;
   @Autowired private Clock clock;
 
   private TransactionTemplate tx;
@@ -204,20 +203,21 @@ class OutboxMessagingIT {
     }
   }
 
+  /**
+   * Stores an event that is already published or abandoned, so the poller never sees it pending.
+   * Goes through the entity rather than SQL, which would differ between PostgreSQL and MySQL.
+   */
   private void insertOutboxRow(
       UUID id, String topic, @Nullable Instant publishedAt, @Nullable Instant failedAt) {
-    jdbc.update(
-        """
-        INSERT INTO outbox_events
-            (id, aggregate_type, aggregate_id, event_type, topic, partition_key,
-             payload, headers, attempts, created_at, published_at, failed_at)
-        VALUES (?, 'Order', ?, 'sample.order-placed', ?, 'k', '{}'::jsonb, '{}'::jsonb, 0, now(), ?, ?)
-        """,
-        id,
-        id,
-        topic,
-        publishedAt == null ? null : Timestamp.from(publishedAt),
-        failedAt == null ? null : Timestamp.from(failedAt));
+    OutboxEventEntity row =
+        new OutboxEventEntity(id, "Order", id, EVENT_TYPE, topic, "k", "{}", "{}", clock.instant());
+    if (publishedAt != null) {
+      row.markPublished(publishedAt);
+    }
+    if (failedAt != null) {
+      row.abandon(failedAt);
+    }
+    tx.executeWithoutResult(status -> outbox.save(row));
   }
 
   // --- tests -----------------------------------------------------------------------------------

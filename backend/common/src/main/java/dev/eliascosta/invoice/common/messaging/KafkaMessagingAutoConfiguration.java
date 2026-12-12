@@ -3,10 +3,12 @@ package dev.eliascosta.invoice.common.messaging;
 import dev.eliascosta.invoice.common.error.BusinessRuleException;
 import dev.eliascosta.invoice.common.event.EventEnvelopeCodec;
 import dev.eliascosta.invoice.common.idempotency.IdempotencyAutoConfiguration;
+import dev.eliascosta.invoice.common.persistence.DatabasePlatform;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.util.Map;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.TopicPartition;
@@ -71,6 +73,13 @@ public class KafkaMessagingAutoConfiguration {
   @ConditionalOnMissingBean
   Clock clock() {
     return Clock.systemUTC();
+  }
+
+  /** Database of the service's connection; picks the native statements' version (D-074). */
+  @Bean
+  @ConditionalOnMissingBean
+  DatabasePlatform databasePlatform(DataSource dataSource) {
+    return DatabasePlatform.detect(dataSource);
   }
 
   @Bean

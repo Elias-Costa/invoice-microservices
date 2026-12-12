@@ -73,6 +73,17 @@
       <artifactId>testcontainers-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The same integration tests also run against MySQL 8.4 (D-074, D-076, D-077) -->
+    <dependency>
+      <groupId>com.mysql</groupId>
+      <artifactId>mysql-connector-j</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-mysql</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>testcontainers-junit-jupiter</artifactId>
@@ -91,4 +102,40 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!-- The integration suite runs once per database (D-077): the inherited execution on
+           PostgreSQL, reporting to failsafe-reports/, and a second one on MySQL, reporting to
+           failsafe-reports/mysql/. TestDatabase reads invoice.test.database. Both write the same
+           summary: the first execution of the build starts it and the second adds to it, so the
+           inherited verify goal fails the build when either database fails. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default</id>
+            <configuration>
+              <systemPropertyVariables>
+                <invoice.test.database>postgresql</invoice.test.database>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <execution>
+            <id>mysql</id>
+            <goals>
+              <goal>integration-test</goal>
+            </goals>
+            <configuration>
+              <systemPropertyVariables>
+                <invoice.test.database>mysql</invoice.test.database>
+              </systemPropertyVariables>
+              <reportsDirectory>${project.build.directory}/failsafe-reports/mysql</reportsDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

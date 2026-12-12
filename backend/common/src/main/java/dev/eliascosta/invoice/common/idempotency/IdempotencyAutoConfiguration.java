@@ -1,7 +1,9 @@
 package dev.eliascosta.invoice.common.idempotency;
 
+import dev.eliascosta.invoice.common.persistence.DatabasePlatform;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
+import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigurationPackage;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -52,6 +54,13 @@ public class IdempotencyAutoConfiguration {
   @ConditionalOnMissingBean
   Clock clock() {
     return Clock.systemUTC();
+  }
+
+  /** Database of the service's connection; picks the native statements' version (D-074). */
+  @Bean
+  @ConditionalOnMissingBean
+  DatabasePlatform databasePlatform(DataSource dataSource) {
+    return DatabasePlatform.detect(dataSource);
   }
 
   @Bean

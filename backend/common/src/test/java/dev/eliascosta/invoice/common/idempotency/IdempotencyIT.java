@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import dev.eliascosta.invoice.common.testsupport.TestDatabase;
 import dev.eliascosta.invoice.sampleservice.IdempotencyTestController;
 import dev.eliascosta.invoice.sampleservice.SampleServiceApplication;
 import java.nio.charset.StandardCharsets;
@@ -39,23 +40,25 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * End-to-end contract of HTTP idempotency (RN-16, requisitos.md §8.9 / §6.7, modelo-de-dados.md
- * §6.3 / §12, D-012, D-013) against a real PostgreSQL with the reference DDL, driven through the
- * filter, the interceptor and the shared error handling by MockMvc.
+ * §6.3 / §12, D-012, D-013) against a real PostgreSQL or MySQL with the reference DDL ({@link
+ * TestDatabase}, D-077), driven through the filter, the interceptor and the shared error handling
+ * by MockMvc.
  *
  * <p>The application under test is {@link SampleServiceApplication}, deliberately outside {@code
  * dev.eliascosta.invoice.common}: it proves a service gets the entity, the repository, the filter
  * and the interceptor from the auto-configuration alone.
  *
  * <p>Replayed bodies are compared as JSON trees, not as text: {@code response_body} is {@code
- * jsonb}, which normalizes whitespace and key order (D-014).
+ * jsonb} on PostgreSQL and {@code JSON} on MySQL, both of which normalize whitespace and key order
+ * (D-014).
  */
 @SpringBootTest(
     classes = SampleServiceApplication.class,
@@ -63,6 +66,8 @@ import tools.jackson.databind.json.JsonMapper;
       "spring.jpa.hibernate.ddl-auto=validate",
       "spring.jpa.open-in-view=false",
       "spring.jpa.properties.hibernate.jdbc.time_zone=UTC",
+      // PostgreSQL's default; MySQL's is REPEATABLE READ (D-073)
+      "spring.datasource.hikari.transaction-isolation=TRANSACTION_READ_COMMITTED",
       "invoice.idempotency.cleanup.batch-size=2",
       "invoice.idempotency.cleanup.cron=0 30 3 * * *"
     })
@@ -72,8 +77,7 @@ import tools.jackson.databind.json.JsonMapper;
 class IdempotencyIT {
 
   @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withInitScript("db/technical_tables.sql");
+  static final JdbcDatabaseContainer<?> database = TestDatabase.container();
 
   private static final String URN = "urn:problem-type:";
   private static final String BODY = "{\"name\":\"Parafuso M6\",\"quantity\":3}";

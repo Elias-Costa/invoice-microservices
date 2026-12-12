@@ -112,6 +112,8 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-074](#d-074--common-no-postgresql-e-no-mysql) | 2026-12-12 | `common` no PostgreSQL e no MySQL | aceita | ADR-004 |
 | [D-075](#d-075--schema-do-estoque-no-mysql) | 2026-12-12 | Schema do Estoque no MySQL | aceita | ADR-004 |
 | [D-076](#d-076--dependências-do-mysql) | 2026-12-12 | Dependências do MySQL | aceita | — |
+| [D-077](#d-077--testes-de-integração-do-common-nos-dois-bancos) | 2026-12-12 | Testes de integração do `common` nos dois bancos | aceita | — |
+| [D-078](#d-078--conferência-do-useaffectedrows-na-subida) | 2026-12-12 | Conferência do `useAffectedRows` na subida | aceita | — |
 
 ---
 
@@ -1187,5 +1189,33 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Consequências**: + as versões seguem a plataforma (ADR-001), sem número fixado nos módulos. − o `common` carrega em teste dois drivers e dois módulos do Testcontainers.
 - **Y-statement**: no contexto da migração do Estoque para o MySQL, diante da necessidade de driver, suporte do Flyway e Testcontainers, decidimos usar os artefatos MySQL geridos pelo Spring Boot para manter as versões alinhadas à plataforma, aceitando dois drivers nos testes do `common`.
 - **Documentos afetados**: `requisitos.md` (tabela de pilha) · plano local de implementação (F4-01 e F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-077 — Testes de integração do `common` nos dois bancos
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-074 exige que `IdempotencyIT` e `OutboxMessagingIT` rodem contra PostgreSQL e MySQL. Os dois agrupam os casos em classes `@Nested`, e o Spring TestContext resolve a configuração de uma classe `@Nested` pela classe que a declara. Uma base abstrata com as `@Nested` não enxerga o contêiner declarado na subclasse, e um teste parametrizado não troca o contexto Spring, que é criado por classe.
+- **Opções consideradas**: 1) rodar a suíte de integração do `common` duas vezes no Failsafe, com a propriedade `invoice.test.database` (`postgresql` ou `mysql`) escolhendo o contêiner e o DDL de teste; os ITs mantêm a estrutura atual. 2) uma base abstrata com os testes e uma subclasse por banco, o que obriga a tirar as `@Nested` e reindentar cerca de 1.000 linhas.
+- **Decisão**: (1). O `pom.xml` do `common` declara duas execuções do Failsafe, uma por banco, com relatórios separados (`failsafe-reports/` para o PostgreSQL e `failsafe-reports/mysql/` para o MySQL). As duas gravam o mesmo resumo, que a Failsafe acumula entre as execuções da build, e o `verify` reprova a build se qualquer um dos bancos falhar. Sem a propriedade, os ITs usam o PostgreSQL; na IDE, o MySQL roda com `-Dinvoice.test.database=mysql`.
+- **Consequências**: + o diff dos ITs fica pequeno, e a organização por `@Nested` continua. − o `pom.xml` do `common` ganha configuração própria do Failsafe; a IDE roda só o PostgreSQL quando a propriedade não é passada; o banco de cada execução aparece no diretório do relatório, e não no nome da classe.
+- **Y-statement**: no contexto dos ITs do `common`, que precisam provar as consultas nos dois bancos, diante de classes `@Nested` que impedem a herança da configuração Spring, decidimos rodar a suíte duas vezes no Failsafe, escolhendo o banco por propriedade, para manter os testes como estão, aceitando configuração extra no `pom.xml` e o MySQL fora da execução padrão da IDE.
+- **Documentos afetados**: plano local de implementação (F4-01).
+- **ADR**: —
+- **Substitui**: —
+
+### D-078 — Conferência do `useAffectedRows` na subida
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: as versões MySQL de `claim` e `insertIfAbsent` (D-074) interpretam a contagem de linhas alteradas e dependem de `useAffectedRows=true` na URL do Connector/J (D-073). Sem o parâmetro, o driver conta as linhas encontradas: um evento repetido devolve 1 e é processado de novo (RN-17), e uma chave de idempotência ainda válida é reaproveitada (RN-16), sem nenhum erro.
+- **Opções consideradas**: 1) ao detectar MySQL, a autoconfiguração lê a URL da conexão (`DatabaseMetaData.getURL()`) e recusa a subida sem `useAffectedRows=true`, com uma mensagem que aponta a D-073. 2) registrar o requisito só em Javadoc e nos ITs, sem checagem em execução.
+- **Decisão**: (1).
+- **Consequências**: + o erro de configuração aparece na subida, e não como requisição ou baixa repetida. − a checagem só enxerga o parâmetro na URL, que é onde a D-073 o coloca; passado por outro meio, a subida é recusada mesmo com o driver configurado corretamente.
+- **Y-statement**: no contexto do `common` em MySQL, diante de consultas que dependem de um parâmetro do driver para não repetir efeitos, decidimos recusar a subida quando a URL não traz `useAffectedRows=true` para que a falta do parâmetro não passe despercebida, aceitando que a checagem só reconheça o parâmetro na URL.
+- **Documentos afetados**: plano local de implementação (F4-01).
 - **ADR**: —
 - **Substitui**: —
