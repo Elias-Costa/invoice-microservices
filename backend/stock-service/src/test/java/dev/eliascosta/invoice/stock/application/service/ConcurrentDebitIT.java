@@ -22,6 +22,7 @@ import dev.eliascosta.invoice.stock.domain.port.in.DebitStockUseCase.Item;
 import dev.eliascosta.invoice.stock.domain.port.out.InvoiceDebitRepository;
 import dev.eliascosta.invoice.stock.domain.port.out.ProductRepository;
 import dev.eliascosta.invoice.stock.domain.port.out.StockMovementRepository;
+import dev.eliascosta.invoice.stock.testsupport.TestDatabase;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
@@ -38,16 +39,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 
 @SpringBootTest
 @ActiveProfiles("test")
 @Testcontainers
 class ConcurrentDebitIT {
 
-  @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("stock_db");
+  @Container @ServiceConnection static final MySQLContainer mysql = TestDatabase.container();
 
   @Container @ServiceConnection
   static final KafkaContainer kafka = new KafkaContainer("apache/kafka-native:4.2.1");

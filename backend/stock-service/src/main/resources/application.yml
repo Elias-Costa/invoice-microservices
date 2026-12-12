@@ -10,11 +10,17 @@ spring:
     mapper:
       allow-coercion-of-scalars: false
   datasource:
-    username: ${POSTGRES_STOCK_USER:stock_user}
-    password: ${POSTGRES_STOCK_PASSWORD:stock_pass}
+    username: ${MYSQL_STOCK_USER:stock_user}
+    password: ${MYSQL_STOCK_PASSWORD:stock_pass}
+    hikari:
+      # MySQL defaults to REPEATABLE READ, whose gap locks the concurrency tests do not expect (D-073).
+      transaction-isolation: TRANSACTION_READ_COMMITTED
   flyway:
-    placeholders:
-      seed: 'false'
+    # The demo seed is applied only in the demo profile; a seeded database must still start without it
+    # (D-080). Versioned migrations missing locally keep failing the validation.
+    ignore-migration-patterns:
+      - "*:future"
+      - "repeatable:missing"
   jpa:
     hibernate:
       ddl-auto: validate
@@ -56,7 +62,7 @@ spring:
     activate:
       on-profile: local
   datasource:
-    url: jdbc:postgresql://localhost:5433/stock_db
+    url: jdbc:mysql://localhost:3307/stock_db?useAffectedRows=true&connectionTimeZone=UTC
   kafka:
     bootstrap-servers: localhost:9092
 
@@ -66,7 +72,7 @@ spring:
     activate:
       on-profile: docker
   datasource:
-    url: jdbc:postgresql://postgres-stock:5432/stock_db
+    url: jdbc:mysql://mysql-stock:3306/stock_db?useAffectedRows=true&connectionTimeZone=UTC
   kafka:
     bootstrap-servers: kafka:9092
 
@@ -76,8 +82,9 @@ spring:
     activate:
       on-profile: demo
   flyway:
-    placeholders:
-      seed: 'true'
+    locations:
+      - classpath:db/migration
+      - classpath:db/seed
 
 ---
 spring:

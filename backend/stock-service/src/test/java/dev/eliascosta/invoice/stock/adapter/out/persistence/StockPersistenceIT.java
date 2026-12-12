@@ -12,12 +12,15 @@ import dev.eliascosta.invoice.stock.domain.model.StockMovement;
 import dev.eliascosta.invoice.stock.domain.port.ProductSearch;
 import dev.eliascosta.invoice.stock.domain.port.out.ProductRepository;
 import dev.eliascosta.invoice.stock.domain.port.out.StockMovementRepository;
+import dev.eliascosta.invoice.stock.testsupport.TestDatabase;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -35,7 +38,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 
 @DataJpaTest(showSql = false)
 @ImportAutoConfiguration({
@@ -55,9 +58,7 @@ class StockPersistenceIT {
   private static final Instant CREATED_AT = Instant.parse("2026-09-13T10:00:00Z");
   private static final Instant UPDATED_AT = CREATED_AT.plusSeconds(60);
 
-  @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("stock_db");
+  @Container @ServiceConnection static final MySQLContainer mysql = TestDatabase.container();
 
   @Autowired private ProductRepository products;
   @Autowired private StockMovementRepository movements;
@@ -159,9 +160,9 @@ class StockPersistenceIT {
         .containsExactly(creation.initialMovement());
     assertThat(
             jdbc.queryForObject(
-                "SELECT type FROM stock_movements WHERE id = ?",
+                "SELECT type FROM stock_movements WHERE id = UUID_TO_BIN(?)",
                 String.class,
-                invoiceDebit.getId()))
+                invoiceDebit.getId().toString()))
         .isEqualTo(MovementType.INVOICE_DEBIT.name());
   }
 
@@ -178,10 +179,37 @@ class StockPersistenceIT {
   void rejectsNegativeBalanceAtTheDatabase() {
     Product product = products.save(create("BALANCE", "Saldo", "5.00", 3).product());
 
-    assertThatThrownBy(
-            () -> jdbc.update("UPDATE products SET balance = -1 WHERE id = ?", product.getId()))
+    assertCheckViolation(
+        () -> updateProduct(product.getId(), "balance = -1"), "ck_products_balance");
+  }
+
+  @Test
+  void rejectsALowerCaseCodeAtTheDatabase() {
+    Product product = products.save(create("FORMAT", "Formato", "5.00", 3).product());
+
+    // A case-insensitive match would accept it: the 'c' flag of REGEXP_LIKE must hold (D-075).
+    assertCheckViolation(
+        () -> updateProduct(product.getId(), "code = 'format'"), "ck_products_code_format");
+  }
+
+  @Test
+  void acceptsManyRejectedDebitsButASingleConfirmedDebitPerInvoice() {
+    UUID invoiceId = UUID.randomUUID();
+    insertDebit(invoiceId, "REJECTED", "INSUFFICIENT_STOCK");
+    insertDebit(invoiceId, "REJECTED", "PRODUCT_INACTIVE");
+    insertDebit(invoiceId, "CONFIRMED", null);
+    insertDebit(UUID.randomUUID(), "CONFIRMED", null);
+
+    // The generated column replaces PostgreSQL's partial unique index (D-075).
+    assertThatThrownBy(() -> insertDebit(invoiceId, "CONFIRMED", null))
         .isInstanceOf(DataIntegrityViolationException.class)
-        .hasStackTraceContaining("ck_products_balance");
+        .hasStackTraceContaining("ux_invoice_debits_confirmed");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM invoice_debits WHERE invoice_id = UUID_TO_BIN(?)",
+                Long.class,
+                invoiceId.toString()))
+        .isEqualTo(3);
   }
 
   @Test
@@ -236,6 +264,41 @@ class StockPersistenceIT {
         .isInstanceOf(OptimisticLockingFailureException.class);
     Product restored = independent.execute(status -> products.findById(id).orElseThrow());
     assertThat(restored).usingRecursiveComparison().isEqualTo(winner);
+  }
+
+  /**
+   * Violates a CHECK through Hibernate, the application's write path: Spring JDBC leaves MySQL's
+   * error 3819 uncategorized, while Hibernate reports it as a CHECK violation (D-083).
+   */
+  private static void assertCheckViolation(ThrowingCallable statement, String constraint) {
+    assertThatThrownBy(statement)
+        .isInstanceOfSatisfying(
+            ConstraintViolationException.class,
+            violation -> {
+              assertThat(violation.getKind()).isEqualTo(ConstraintKind.CHECK);
+              assertThat(violation.getConstraintName()).isEqualTo(constraint);
+            });
+  }
+
+  private void updateProduct(UUID id, String assignment) {
+    entityManager
+        .createNativeQuery("UPDATE products SET " + assignment + " WHERE id = UUID_TO_BIN(:id)")
+        .setParameter("id", id.toString())
+        .executeUpdate();
+  }
+
+  private void insertDebit(UUID invoiceId, String outcome, String reason) {
+    jdbc.update(
+        """
+        INSERT INTO invoice_debits
+          (print_request_id, invoice_id, invoice_number, request_event_id, outcome, reason)
+        VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), 7, UUID_TO_BIN(?), ?, ?)
+        """,
+        UUID.randomUUID().toString(),
+        invoiceId.toString(),
+        UUID.randomUUID().toString(),
+        outcome,
+        reason);
   }
 
   private static Product.Creation create(

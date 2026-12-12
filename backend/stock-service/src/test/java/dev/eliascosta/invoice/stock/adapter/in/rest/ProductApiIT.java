@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import dev.eliascosta.invoice.stock.testsupport.TestDatabase;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +28,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -37,9 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Testcontainers
 class ProductApiIT {
 
-  @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("stock_db");
+  @Container @ServiceConnection static final MySQLContainer mysql = TestDatabase.container();
 
   @Container @ServiceConnection
   static final KafkaContainer kafka = new KafkaContainer("apache/kafka-native:4.2.1");
@@ -80,16 +79,19 @@ class ProductApiIT {
             jdbc.queryForObject("SELECT count(*) FROM products WHERE code = ?", Long.class, code))
         .isEqualTo(1L);
     assertThat(
-            jdbc.queryForObject("SELECT created_by FROM products WHERE id = ?", String.class, id))
+            jdbc.queryForObject(
+                "SELECT created_by FROM products WHERE id = UUID_TO_BIN(?)",
+                String.class,
+                id.toString()))
         .isEqualTo("anonymous");
     assertThat(
             jdbc.queryForList(
                 """
                 SELECT type, quantity, balance_after, created_by
                 FROM stock_movements
-                WHERE product_id = ?
+                WHERE product_id = UUID_TO_BIN(?)
                 """,
-                id))
+                id.toString()))
         .singleElement()
         .satisfies(
             movement ->
@@ -128,9 +130,12 @@ class ProductApiIT {
                 .getResponse());
     assertThat(
             jdbc.queryForObject(
-                "SELECT quantity FROM stock_movements WHERE product_id = ? AND type = 'INITIAL'",
+                """
+                SELECT quantity FROM stock_movements
+                WHERE product_id = UUID_TO_BIN(?) AND type = 'INITIAL'
+                """,
                 Integer.class,
-                id))
+                id.toString()))
         .isZero();
 
     create(UUID.randomUUID().toString(), productJson(" dup-f109 ", "Outro produto", 0))
@@ -230,7 +235,10 @@ class ProductApiIT {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.description").value("Primeira edição"));
     assertThat(
-            jdbc.queryForObject("SELECT updated_by FROM products WHERE id = ?", String.class, id))
+            jdbc.queryForObject(
+                "SELECT updated_by FROM products WHERE id = UUID_TO_BIN(?)",
+                String.class,
+                id.toString()))
         .isEqualTo("anonymous");
   }
 

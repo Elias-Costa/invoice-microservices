@@ -114,6 +114,12 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-076](#d-076--dependências-do-mysql) | 2026-12-12 | Dependências do MySQL | aceita | — |
 | [D-077](#d-077--testes-de-integração-do-common-nos-dois-bancos) | 2026-12-12 | Testes de integração do `common` nos dois bancos | aceita | — |
 | [D-078](#d-078--conferência-do-useaffectedrows-na-subida) | 2026-12-12 | Conferência do `useAffectedRows` na subida | aceita | — |
+| [D-079](#d-079--numeração-das-migrações-do-estoque-no-mysql) | 2026-12-12 | Numeração das migrações do Estoque no MySQL | aceita | — |
+| [D-080](#d-080--seed-do-estoque-fora-do-perfil-demo) | 2026-12-12 | Seed do Estoque fora do perfil `demo` | aceita | — |
+| [D-081](#d-081--testes-do-seed-e-das-constraints-do-estoque-no-mysql) | 2026-12-12 | Testes do seed e das constraints do Estoque no MySQL | aceita | — |
+| [D-082](#d-082--variáveis-das-credenciais-do-mysql) | 2026-12-12 | Variáveis das credenciais do MySQL | aceita | — |
+| [D-083](#d-083--violação-de-check-nos-testes-do-estoque-no-mysql) | 2026-12-12 | Violação de `CHECK` nos testes do Estoque no MySQL | aceita | — |
+| [D-084](#d-084--violação-de-unicidade-no-mysql-na-rede-de-segurança-da-d-011) | 2026-12-12 | Violação de unicidade no MySQL na rede de segurança da D-011 | aceita | ADR-014 |
 
 ---
 
@@ -1218,4 +1224,88 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Y-statement**: no contexto do `common` em MySQL, diante de consultas que dependem de um parâmetro do driver para não repetir efeitos, decidimos recusar a subida quando a URL não traz `useAffectedRows=true` para que a falta do parâmetro não passe despercebida, aceitando que a checagem só reconheça o parâmetro na URL.
 - **Documentos afetados**: plano local de implementação (F4-01).
 - **ADR**: —
+- **Substitui**: —
+
+### D-079 — Numeração das migrações do Estoque no MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: pela D-075, as migrações PostgreSQL do Estoque saem do código e o histórico recomeça no MySQL. A `V1__extensions.sql` só cria a extensão `pg_trgm`, que não tem equivalente no MySQL; as tabelas estão em `V2` a `V5`. A D-075 pede migrações "equivalentes às V1–V5", sem fixar a numeração.
+- **Opções consideradas**: 1) renumerar de `V1` a `V4` (`V1__create_products.sql`, `V2__create_stock_movements.sql`, `V3__create_invoice_debits.sql` e `V4__create_technical_tables.sql`): o histórico novo começa em `V1`, e o Git mostra os arquivos PostgreSQL removidos e os MySQL criados. 2) manter `V2` a `V5` com os mesmos nomes: o Git mostra o diff PostgreSQL → MySQL em cada arquivo, mas a mudança parece edição de migração já revisada e a numeração começa com um buraco.
+- **Decisão**: (1).
+- **Consequências**: + o histórico novo é explícito, e a regra de nunca editar migração revisada não fica aparentemente violada. − a comparação entre o DDL PostgreSQL e o MySQL de cada tabela exige consultar o histórico do Git ou o Apêndice A do `modelo-de-dados.md`.
+- **Y-statement**: no contexto do histórico de migrações que recomeça no MySQL, diante de uma `V1` sem equivalente, decidimos renumerar as migrações de `V1` a `V4` para que o histórico novo não pareça uma edição do antigo, aceitando perder o diff lado a lado no Git.
+- **Documentos afetados**: `modelo-de-dados.md` §10.1 (na F4-03) · plano local de implementação (F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-080 — Seed do Estoque fora do perfil `demo`
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: pela D-075, o seed do Estoque fica numa pasta que o Flyway só lê no perfil `demo`. No PostgreSQL, o `R__seed_demo.sql` estava sempre no classpath e só não inseria nada fora do perfil. Agora, num banco que já recebeu o seed, uma subida sem o perfil `demo` encontra no histórico uma migração repetível aplicada que não existe no classpath, e a validação do Flyway recusa a subida.
+- **Opções consideradas**: 1) `spring.flyway.ignore-migration-patterns: "*:future,repeatable:missing"`, que mantém o padrão do Flyway (`*:future`) e ignora apenas repetíveis ausentes. 2) manter o padrão do Flyway e exigir o perfil `demo` (ou um volume novo) para um banco que já recebeu o seed.
+- **Decisão**: (1), no `application.yml` do Estoque, válida para todos os perfis.
+- **Consequências**: + o Estoque sobe com ou sem o perfil `demo` no mesmo banco. + migração versionada ausente continua recusando a subida. − um seed removido por engano não é acusado pelo Flyway.
+- **Y-statement**: no contexto do seed lido só no perfil `demo`, diante da validação do Flyway que recusa uma repetível aplicada e ausente do classpath, decidimos ignorar apenas repetíveis ausentes para que o banco suba com ou sem o perfil, aceitando que a remoção do seed passe sem aviso.
+- **Documentos afetados**: `modelo-de-dados.md` §10 e §13 (na F4-03) · plano local de implementação (F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-081 — Testes do seed e das constraints do Estoque no MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a F4-02 leva os seis ITs do Estoque ao MySQL. Nenhum deles carrega o seed, que foi reescrito para o MySQL (D-075). Nenhum prova no banco as duas regras que a D-075 reescreveu: o `CHECK` do formato do código, agora com `REGEXP_LIKE`, e a baixa confirmada única por nota, agora uma coluna gerada com `UNIQUE`.
+- **Opções consideradas**: 1) um IT do seed com os perfis `test` e `demo`, que confere os dados de `modelo-de-dados.md` §13.1–§13.3 e reexecuta o script para provar a idempotência. 2) casos no `StockPersistenceIT` para as duas regras reescritas. 3) nenhum teste novo, deixando o seed para a verificação da F4-03 no Compose.
+- **Decisão**: (1) e (2). O `StockDemoSeedIT` confere os 12 produtos, as 14 movimentações e a baixa da NF 1. O `StockPersistenceIT` prova que o `CHECK` recusa um código fora do formato e que a coluna gerada aceita uma única baixa `CONFIRMED` por nota, mas várias `REJECTED`.
+- **Consequências**: + o seed e as regras reescritas ficam provados no MySQL, antes da F4-03. − mais um contexto Spring com contêineres na suíte de integração do Estoque.
+- **Y-statement**: no contexto do schema e do seed reescritos para o MySQL, diante de regras que nenhum teste exercitava no banco, decidimos testar o seed no perfil `demo` e as duas constraints reescritas para provar a equivalência com o PostgreSQL, aceitando uma suíte de integração mais longa.
+- **Documentos afetados**: plano local de implementação (F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-082 — Variáveis das credenciais do MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o `application.yml` do Estoque lê usuário e senha de `POSTGRES_STOCK_USER` e `POSTGRES_STOCK_PASSWORD`, no padrão da D-021. A D-073 fala em variáveis `MYSQL_*` sem fixar os nomes.
+- **Opções consideradas**: 1) `MYSQL_STOCK_USER` e `MYSQL_STOCK_PASSWORD`, no padrão `<BANCO>_<SERVIÇO>_*` da D-021; o Compose repassa os valores ao contêiner como `MYSQL_USER` e `MYSQL_PASSWORD`. 2) os nomes da própria imagem (`MYSQL_USER` e `MYSQL_PASSWORD`), sem tradução no Compose, mas sem indicar o serviço.
+- **Decisão**: (1), com os defaults `stock_user` e `stock_pass` no `application.yml`.
+- **Consequências**: + os nomes seguem o padrão dos bancos PostgreSQL e indicam o serviço. − o Compose traduz os nomes para os da imagem (F4-03).
+- **Y-statement**: no contexto das credenciais do Estoque no MySQL, diante de nomes de variáveis não fixados pela D-073, decidimos `MYSQL_STOCK_USER` e `MYSQL_STOCK_PASSWORD` para seguir o padrão da D-021, aceitando traduzi-los no Compose.
+- **Documentos afetados**: `docker-compose.yml` e `.env.example` (na F4-03) · plano local de implementação (F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-083 — Violação de `CHECK` nos testes do Estoque no MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: no MySQL, `rejectsNegativeBalanceAtTheDatabase` (existente) e `rejectsALowerCaseCodeAtTheDatabase` (D-081) violam um `CHECK` pelo `JdbcTemplate` e esperam `DataIntegrityViolationException`. O MySQL informa a violação de `CHECK` com o código 3819 e o SQLState genérico `HY000`, que a tabela de códigos do Spring JDBC 7.0.9 não classifica: o `JdbcTemplate` devolve `UncategorizedSQLException`. A aplicação não grava pelo `JdbcTemplate`, e sim pelo Hibernate 7.4.5, que converte o 3819 em `ConstraintViolationException` do tipo `CHECK`, traduzida pelo Spring em `DataIntegrityViolationException`.
+- **Opções consideradas**: 1) executar o comando pelo `EntityManager` (`createNativeQuery`) e afirmar a `ConstraintViolationException` do Hibernate, com o tipo `CHECK` e o nome da constraint, como o teste do índice único do mesmo IT já faz. 2) mapear o 3819 num `sql-error-codes.xml` em `src/test/resources`, mantendo o `JdbcTemplate`: o ajuste existiria só nos testes e copiaria o bloco MySQL inteiro do Spring. 3) o mesmo mapeamento em `src/main/resources`, valendo em produção: arquivo de configuração novo para um caminho que a aplicação não usa.
+- **Decisão**: (1).
+- **Consequências**: + os testes exercitam o caminho de gravação da aplicação, e o assert fica mais preciso, com o tipo e o nome da constraint. − os dois testes passam a afirmar a exceção do Hibernate, e não a do Spring; a tradução do Hibernate para o Spring continua coberta pelos testes que gravam pelos adaptadores.
+- **Y-statement**: no contexto dos testes de `CHECK` do Estoque no MySQL, diante de um código de erro que o Spring JDBC não classifica, decidimos violar o `CHECK` pelo Hibernate, que é o caminho da aplicação, para manter a prova no banco sem configuração nova, aceitando afirmar a exceção do Hibernate.
+- **Documentos afetados**: plano local de implementação (F4-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-084 — Violação de unicidade no MySQL na rede de segurança da D-011
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-011 discrimina as violações de integridade não tratadas pela aplicação: `409 unique-constraint-violation` para unicidade e `422 data-integrity-violation` para as demais. O `ProblemDetailExceptionHandler` do `common` reconhece a unicidade por `DuplicateKeyException` ou pelo SQLState `23505`, do PostgreSQL. No MySQL, uma violação de `UNIQUE` gravada pelo JPA chega como `DataIntegrityViolationException` com SQLState `23000`, e a resposta é `422 data-integrity-violation`. O caso aparece, por exemplo, em dois cadastros simultâneos do mesmo código de produto. A F4-02 encontrou a divergência, que está fora do escopo dela (o `common` foi tratado na F4-01).
+- **Opções consideradas**: 1) uma tarefa nova no plano, depois da F4-02 e antes da F4-03, para o `common` reconhecer a unicidade também no MySQL, com teste nos dois bancos. 2) corrigir dentro da F4-02, misturando `common` e Estoque no mesmo commit. 3) só registrar a pendência, sem tarefa.
+- **Decisão**: (1). A F4-02 mantém o escopo aprovado. A forma de reconhecer a unicidade no MySQL é decidida na tarefa nova.
+- **Consequências**: + cada commit continua focado, e a divergência tem tarefa e prazo antes do fechamento da Fase 4. − até a tarefa nova, o Estoque no MySQL responde `422` onde o PostgreSQL responde `409` nesse caso raro.
+- **Y-statement**: no contexto da rede de segurança de integridade do `common`, diante de uma violação de unicidade que o MySQL informa com outro SQLState, decidimos tratar a divergência numa tarefa própria antes da F4-03 para manter a F4-02 focada, aceitando a resposta `422` no intervalo.
+- **Documentos afetados**: plano local de implementação (F4-02 e tarefa nova).
+- **ADR**: ADR-014 (erros) deve registrar esta nuance
 - **Substitui**: —

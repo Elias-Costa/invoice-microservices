@@ -15,6 +15,7 @@ import dev.eliascosta.invoice.stock.domain.port.in.DebitStockUseCase;
 import dev.eliascosta.invoice.stock.domain.port.in.DebitStockUseCase.Command;
 import dev.eliascosta.invoice.stock.domain.port.in.DebitStockUseCase.Item;
 import dev.eliascosta.invoice.stock.domain.port.out.ProductRepository;
+import dev.eliascosta.invoice.stock.testsupport.TestDatabase;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -55,9 +56,7 @@ class StockDebitConsumerIT {
   private static final long INVOICE_NUMBER = 42L;
   private static final String REQUESTED_BY = "operator";
 
-  @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("stock_db");
+  @Container @ServiceConnection static final MySQLContainer mysql = TestDatabase.container();
 
   @Container @ServiceConnection
   static final KafkaContainer kafka = new KafkaContainer("apache/kafka-native:4.2.1");
@@ -87,24 +86,35 @@ class StockDebitConsumerIT {
     assertThat(
             jdbc.queryForList(
                 """
-                SELECT product_id, quantity, balance_after, reference_number, created_by
+                SELECT BIN_TO_UUID(product_id) AS product_id, quantity, balance_after,
+                       reference_number, created_by
                 FROM stock_movements
-                WHERE reference_id = ? AND type = 'INVOICE_DEBIT'
+                WHERE reference_id = UUID_TO_BIN(?) AND type = 'INVOICE_DEBIT'
                 """,
-                request.data().invoiceId()))
+                request.data().invoiceId().toString()))
         .containsExactlyInAnyOrder(
             Map.of(
-                "product_id", first,
-                "quantity", 2,
-                "balance_after", 8,
-                "reference_number", INVOICE_NUMBER,
-                "created_by", REQUESTED_BY),
+                "product_id",
+                first.toString(),
+                "quantity",
+                2,
+                "balance_after",
+                8,
+                "reference_number",
+                INVOICE_NUMBER,
+                "created_by",
+                REQUESTED_BY),
             Map.of(
-                "product_id", second,
-                "quantity", 3,
-                "balance_after", 2,
-                "reference_number", INVOICE_NUMBER,
-                "created_by", REQUESTED_BY));
+                "product_id",
+                second.toString(),
+                "quantity",
+                3,
+                "balance_after",
+                2,
+                "reference_number",
+                INVOICE_NUMBER,
+                "created_by",
+                REQUESTED_BY));
     assertStored(request, "CONFIRMED", null, data.path("items"));
   }
 
@@ -224,7 +234,9 @@ class StockDebitConsumerIT {
 
     send(request);
     JsonNode rejected = result(REJECTED, request);
-    jdbc.update("UPDATE products SET balance = 10, version = version + 1 WHERE id = ?", product);
+    jdbc.update(
+        "UPDATE products SET balance = 10, version = version + 1 WHERE id = UUID_TO_BIN(?)",
+        product.toString());
     var republished =
         EventEnvelope.of(REQUESTED, "billing-service", request.subject(), request.data());
     send(republished);
@@ -263,9 +275,9 @@ class StockDebitConsumerIT {
     assertThat(balance(product)).isEqualTo(8);
     assertThat(
             jdbc.queryForObject(
-                "SELECT count(*) FROM invoice_debits WHERE print_request_id = ?",
+                "SELECT count(*) FROM invoice_debits WHERE print_request_id = UUID_TO_BIN(?)",
                 Integer.class,
-                invalidAttempt.data().printRequestId()))
+                invalidAttempt.data().printRequestId().toString()))
         .isZero();
   }
 
@@ -313,14 +325,15 @@ class StockDebitConsumerIT {
     var debit =
         jdbc.queryForMap(
             """
-            SELECT invoice_id, invoice_number, request_event_id, outcome, reason, details::text
-            FROM invoice_debits WHERE print_request_id = ?
+            SELECT BIN_TO_UUID(invoice_id) AS invoice_id, invoice_number,
+                   BIN_TO_UUID(request_event_id) AS request_event_id, outcome, reason, details
+            FROM invoice_debits WHERE print_request_id = UUID_TO_BIN(?)
             """,
-            request.data().printRequestId());
+            request.data().printRequestId().toString());
     assertThat(debit)
-        .containsEntry("invoice_id", request.data().invoiceId())
+        .containsEntry("invoice_id", request.data().invoiceId().toString())
         .containsEntry("invoice_number", INVOICE_NUMBER)
-        .containsEntry("request_event_id", request.id())
+        .containsEntry("request_event_id", request.id().toString())
         .containsEntry("outcome", outcome)
         .containsEntry("reason", reason);
     assertThat(json.readTree((String) debit.get("details"))).isEqualTo(details);
@@ -336,9 +349,9 @@ class StockDebitConsumerIT {
     jdbc.update(
         """
         INSERT INTO products (id, code, description, unit_price, balance, active, created_by)
-        VALUES (?, ?, 'Test product', 1.00, ?, ?, 'test')
+        VALUES (UUID_TO_BIN(?), ?, 'Test product', 1.00, ?, ?, 'test')
         """,
-        id,
+        id.toString(),
         code,
         balance,
         active);
@@ -346,31 +359,36 @@ class StockDebitConsumerIT {
 
   private int balance(UUID productId) {
     return jdbc.queryForObject(
-        "SELECT balance FROM products WHERE id = ?", Integer.class, productId);
+        "SELECT balance FROM products WHERE id = UUID_TO_BIN(?)",
+        Integer.class,
+        productId.toString());
   }
 
   private int debitMovements(EventEnvelope<Requested> request) {
     return jdbc.queryForObject(
-        "SELECT count(*) FROM stock_movements WHERE reference_id = ? AND type = 'INVOICE_DEBIT'",
+        """
+        SELECT count(*) FROM stock_movements
+        WHERE reference_id = UUID_TO_BIN(?) AND type = 'INVOICE_DEBIT'
+        """,
         Integer.class,
-        request.data().invoiceId());
+        request.data().invoiceId().toString());
   }
 
   private int outboxCount(EventEnvelope<Requested> request) {
     return jdbc.queryForObject(
-        "SELECT count(*) FROM outbox_events WHERE aggregate_id = ?",
+        "SELECT count(*) FROM outbox_events WHERE aggregate_id = UUID_TO_BIN(?)",
         Integer.class,
-        request.data().invoiceId());
+        request.data().invoiceId().toString());
   }
 
   private int processed(UUID eventId) {
     return jdbc.queryForObject(
         """
         SELECT count(*) FROM processed_events
-        WHERE event_id = ? AND consumer_group = 'stock-service' AND event_type = ?
+        WHERE event_id = UUID_TO_BIN(?) AND consumer_group = 'stock-service' AND event_type = ?
         """,
         Integer.class,
-        eventId,
+        eventId.toString(),
         REQUESTED);
   }
 

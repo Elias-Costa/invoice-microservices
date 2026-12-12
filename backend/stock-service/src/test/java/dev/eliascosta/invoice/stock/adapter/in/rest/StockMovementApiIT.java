@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import dev.eliascosta.invoice.stock.testsupport.TestDatabase;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -28,7 +29,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,9 +42,7 @@ class StockMovementApiIT {
   private static final String PRODUCT_PATH = PATH + "/{id}";
   private static final String MOVEMENTS_PATH = PRODUCT_PATH + "/movements";
 
-  @Container @ServiceConnection
-  static final PostgreSQLContainer postgres =
-      new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("stock_db");
+  @Container @ServiceConnection static final MySQLContainer mysql = TestDatabase.container();
 
   @Container @ServiceConnection
   static final KafkaContainer kafka = new KafkaContainer("apache/kafka-native:4.2.1");
@@ -208,13 +207,14 @@ class StockMovementApiIT {
         INSERT INTO stock_movements
           (id, product_id, type, quantity, balance_after, reference_id, reference_number,
            created_by, created_at)
-        SELECT ?, id, 'INVOICE_DEBIT', 2, 3, ?, 42, 'operator', created_at + interval '1 second'
+        SELECT UUID_TO_BIN(?), id, 'INVOICE_DEBIT', 2, 3, UUID_TO_BIN(?), 42, 'operator',
+               created_at + INTERVAL 1 SECOND
         FROM products
-        WHERE id = ?
+        WHERE id = UUID_TO_BIN(?)
         """,
-        UUID.randomUUID(),
-        referenceId,
-        id);
+        UUID.randomUUID().toString(),
+        referenceId.toString(),
+        id.toString());
 
     mvc.perform(get(MOVEMENTS_PATH, id).param("size", "101"))
         .andExpect(status().isOk())
