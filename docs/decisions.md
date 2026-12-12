@@ -120,6 +120,8 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-082](#d-082--variáveis-das-credenciais-do-mysql) | 2026-12-12 | Variáveis das credenciais do MySQL | aceita | — |
 | [D-083](#d-083--violação-de-check-nos-testes-do-estoque-no-mysql) | 2026-12-12 | Violação de `CHECK` nos testes do Estoque no MySQL | aceita | — |
 | [D-084](#d-084--violação-de-unicidade-no-mysql-na-rede-de-segurança-da-d-011) | 2026-12-12 | Violação de unicidade no MySQL na rede de segurança da D-011 | aceita | ADR-014 |
+| [D-085](#d-085--reconhecimento-da-violação-de-unicidade-nos-dois-bancos) | 2026-12-12 | Reconhecimento da violação de unicidade nos dois bancos | aceita | ADR-014 |
+| [D-086](#d-086--teste-de-integração-da-rede-de-segurança-de-integridade) | 2026-12-12 | Teste de integração da rede de segurança de integridade | aceita | — |
 
 ---
 
@@ -1308,4 +1310,32 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Y-statement**: no contexto da rede de segurança de integridade do `common`, diante de uma violação de unicidade que o MySQL informa com outro SQLState, decidimos tratar a divergência numa tarefa própria antes da F4-03 para manter a F4-02 focada, aceitando a resposta `422` no intervalo.
 - **Documentos afetados**: plano local de implementação (F4-02 e tarefa nova).
 - **ADR**: ADR-014 (erros) deve registrar esta nuance
+- **Substitui**: —
+
+### D-085 — Reconhecimento da violação de unicidade nos dois bancos
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-084 criou a F4-02A para o `common` reconhecer a violação de unicidade também no MySQL. O `ProblemDetailExceptionHandler` reconhece a unicidade por `DuplicateKeyException` ou pelo SQLState `23505` da causa raiz. No MySQL, uma gravação pelo JPA chega como `DataIntegrityViolationException` com SQLState `23000` e código `1062`, porque o Spring ORM 7.0.9 traduz a `ConstraintViolationException` do Hibernate sem distinguir o tipo da restrição. O MySQL usa o mesmo `23000` para NOT NULL (`1048`) e chave estrangeira (`1451` e `1452`), então o SQLState sozinho não basta.
+- **Opções consideradas**: 1) entregar a causa raiz ao `SQLStateSQLExceptionTranslator` do Spring JDBC e tratar como unicidade o que ele traduz em `DuplicateKeyException`: `23505`, ou `23000` com um código de chave duplicada de fabricante, como o `1062` do MySQL. 2) procurar na cadeia de causas a `ConstraintViolationException` do Hibernate com o tipo `UNIQUE`, que o dialeto classifica nos dois bancos; o handler web passaria a depender da API do Hibernate. 3) escrever no handler a condição `23000` com `1062`, ao lado do `23505`: o critério mais explícito, mas com um código de fabricante no `common`, e um terceiro banco exigiria outro.
+- **Decisão**: (1). `DuplicateKeyException` continua reconhecida. O `spring-jdbc` já está no classpath do `common` pelo starter de JPA, sem dependência nova. As duas linhas da rede de segurança no `requisitos.md` §8.8 passam a citar os códigos do MySQL na própria F4-02A.
+- **Consequências**: + `409 unique-constraint-violation` e `422 data-integrity-violation` valem igualmente nos dois bancos, mantendo o critério da D-011 pela causa raiz; + o handler não depende do ORM, e nenhum código de fabricante fica escrito no `common`. − a lista de códigos de chave duplicada é a do Spring; um banco fora dela responderia `422` à unicidade.
+- **Y-statement**: no contexto da rede de segurança de integridade do `common`, diante de um MySQL que informa a unicidade com o SQLState genérico `23000`, decidimos classificar a causa raiz pelo tradutor de SQLState do Spring JDBC para reconhecer a unicidade nos dois bancos sem código de fabricante no `common`, aceitando depender da lista de códigos do Spring.
+- **Documentos afetados**: `requisitos.md` §8.8 (duas linhas, atualizadas em 2026-12-12 após confirmação) · plano local de implementação (F4-02A).
+- **ADR**: ADR-014 (erros) deve registrar esta nuance
+- **Substitui**: —
+
+### D-086 — Teste de integração da rede de segurança de integridade
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a F4-02A pede um teste no `common` que rode nas duas execuções do Failsafe (D-077). Os ITs existentes usam as tabelas técnicas, cuja única unicidade é a chave primária, enquanto o caso da D-084 é um `UNIQUE` secundário, como o código de produto.
+- **Opções consideradas**: 1) um `DataIntegrityViolationIT` com uma aplicação de teste em pacote próprio e uma tabela `sample_items` (`UNIQUE` no código, `CHECK` na quantidade e `NOT NULL`), criada por um script SQL que serve aos dois bancos (`spring.sql.init`) e gravada pelo Spring Data. 2) o mesmo IT com `INSERT` nativo nas tabelas técnicas: chave primária repetida para o `409`, `NOT NULL` e `CHECK` para o `422`; nenhum DDL novo, mas a unicidade provada seria a da chave primária, em tabelas de outra responsabilidade.
+- **Decisão**: (1). O script roda antes de o Hibernate validar o mapeamento. O IT grava de duas formas, com `flush` explícito no repositório e no `commit` da transação, porque as duas chegam ao handler por traduções diferentes do Spring. Ele prova o `409` para o código repetido e o `422` para o `NOT NULL`, que no MySQL tem o mesmo SQLState `23000` da unicidade, e para o `CHECK`.
+- **Consequências**: + o cenário da D-084 fica provado no banco, sem mudar o `TestDatabase` nem o DDL de referência das tabelas técnicas. − a suíte de integração do `common` ganha um contexto Spring com contêiner em cada execução, e uma tabela que existe só no teste.
+- **Y-statement**: no contexto do teste da rede de segurança de integridade nos dois bancos, diante de tabelas técnicas sem `UNIQUE` secundário, decidimos criar uma tabela própria do teste por um script comum aos dois bancos para reproduzir o código repetido da D-084, aceitando mais um contexto Spring na suíte de integração.
+- **Documentos afetados**: plano local de implementação (F4-02A).
+- **ADR**: —
 - **Substitui**: —

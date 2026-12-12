@@ -119,9 +119,11 @@ class ErrorTestController {
     throw new OptimisticLockException("row was updated by another transaction");
   }
 
+  /** {@code errorCode} is the vendor code: 0 for PostgreSQL, which reports by SQLState only. */
   @GetMapping("/data-integrity")
-  void dataIntegrity(@RequestParam String sqlState) {
-    SQLException root = new SQLException("ERROR: constraint violated", sqlState);
+  void dataIntegrity(
+      @RequestParam String sqlState, @RequestParam(defaultValue = "0") int errorCode) {
+    SQLException root = new SQLException("ERROR: constraint violated", sqlState, errorCode);
     throw new DataIntegrityViolationException(
         "could not execute statement", new RuntimeException("wrapped by the ORM", root));
   }

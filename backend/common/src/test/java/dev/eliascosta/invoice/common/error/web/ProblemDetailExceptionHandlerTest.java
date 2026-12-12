@@ -16,6 +16,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,7 +30,8 @@ import org.springframework.test.web.servlet.ResultMatcher;
 
 /**
  * Contract of the shared error handling ({@code requisitos.md} §8.8, RNF-SEC-07, D-009, D-010,
- * D-011), exercised through MockMvc with {@link ErrorTestController}.
+ * D-011, D-085), exercised through MockMvc with {@link ErrorTestController}. The same integrity
+ * violations raised by a real database are covered by {@link DataIntegrityViolationIT}.
  */
 @WebMvcTest
 @Import(ErrorTestController.class) // CommonTestApplication does not component-scan on purpose
@@ -264,6 +266,33 @@ class ProblemDetailExceptionHandlerTest {
     void otherIntegrityViolationsMapTo422(String sqlState) throws Exception {
       mockMvc
           .perform(get("/test/data-integrity").param("sqlState", sqlState))
+          .andExpect(status().isUnprocessableContent())
+          .andExpectAll(problemShape(422, "/test/data-integrity"))
+          .andExpect(type("data-integrity-violation"));
+    }
+
+    // MySQL reports a duplicate entry as 23000 + 1062 (D-085)
+    @Test
+    void mysqlDuplicateEntryMapsTo409() throws Exception {
+      mockMvc
+          .perform(
+              get("/test/data-integrity").param("sqlState", "23000").param("errorCode", "1062"))
+          .andExpect(status().isConflict())
+          .andExpectAll(problemShape(409, "/test/data-integrity"))
+          .andExpect(type("unique-constraint-violation"))
+          .andExpect(jsonPath("$.detail", not(containsString("constraint violated"))));
+    }
+
+    // MySQL shares 23000 between duplicate entry, NOT NULL (1048) and foreign keys (1451, 1452),
+    // and reports a CHECK violation as HY000 + 3819 (D-085)
+    @ParameterizedTest
+    @CsvSource({"23000, 1048", "23000, 1451", "23000, 1452", "23000, 0", "HY000, 3819"})
+    void otherMysqlIntegrityViolationsMapTo422(String sqlState, int errorCode) throws Exception {
+      mockMvc
+          .perform(
+              get("/test/data-integrity")
+                  .param("sqlState", sqlState)
+                  .param("errorCode", String.valueOf(errorCode)))
           .andExpect(status().isUnprocessableContent())
           .andExpectAll(problemShape(422, "/test/data-integrity"))
           .andExpect(type("data-integrity-violation"));

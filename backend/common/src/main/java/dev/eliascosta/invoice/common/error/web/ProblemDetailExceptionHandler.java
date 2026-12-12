@@ -39,6 +39,8 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.support.SQLExceptionTranslator;
+import org.springframework.jdbc.support.SQLStateSQLExceptionTranslator;
 import org.springframework.validation.method.ParameterErrors;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -62,8 +64,9 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  *   <li>{@link DomainException} subclasses → status of the generic subclass (D-009).
  *   <li>Bean Validation and malformed input → 400 {@code validation-error} with {@code errors[]}.
  *   <li>Optimistic locking → 409 {@code optimistic-lock-conflict}.
- *   <li>Database integrity (safety net, D-011) → 409 {@code unique-constraint-violation} for
- *       SQLState 23505, otherwise 422 {@code data-integrity-violation}.
+ *   <li>Database integrity (safety net, D-011) → 409 {@code unique-constraint-violation} for a
+ *       duplicate key on PostgreSQL or MySQL (D-085), otherwise 422 {@code
+ *       data-integrity-violation}.
  *   <li>Protocol errors already handled by {@link ResponseEntityExceptionHandler} (404 without a
  *       route, 405, 406, 415, ...) keep Spring's default problem ({@code about:blank}), enriched.
  *   <li>Anything else → 500 {@code internal-error}, generic detail, stack trace only in the log
@@ -83,7 +86,10 @@ public class ProblemDetailExceptionHandler extends ResponseEntityExceptionHandle
   private static final String DETAIL_VALIDATION = "Um ou mais campos são inválidos.";
   private static final String DEFAULT_VIOLATION_MESSAGE = "valor inválido";
   private static final URI ABOUT_BLANK = URI.create("about:blank");
-  private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
+
+  /** Stateless: classifies a root {@link SQLException} by SQLState and vendor code (D-085). */
+  private static final SQLExceptionTranslator SQL_STATE_TRANSLATOR =
+      new SQLStateSQLExceptionTranslator();
 
   private final TraceIdResolver traceIdResolver;
 
@@ -234,11 +240,14 @@ public class ProblemDetailExceptionHandler extends ResponseEntityExceptionHandle
   @ExceptionHandler(DataIntegrityViolationException.class)
   public @Nullable ResponseEntity<Object> handleDataIntegrityViolation(
       DataIntegrityViolationException ex, WebRequest request) {
-    String sqlState = sqlStateOf(ex);
-    boolean unique =
-        ex instanceof DuplicateKeyException || SQLSTATE_UNIQUE_VIOLATION.equals(sqlState);
+    SQLException cause = sqlExceptionOf(ex);
+    boolean unique = ex instanceof DuplicateKeyException || isDuplicateKey(cause);
     // Reaching here means the application did not pre-check the constraint: worth a warning.
-    log.warn("Data integrity violation not handled by the application (sqlState={})", sqlState, ex);
+    log.warn(
+        "Data integrity violation not handled by the application (sqlState={}, errorCode={})",
+        cause == null ? null : cause.getSQLState(),
+        cause == null ? null : cause.getErrorCode(),
+        ex);
     ProblemDetail problem =
         unique
             ? problem(
@@ -334,8 +343,21 @@ public class ProblemDetailExceptionHandler extends ResponseEntityExceptionHandle
     return leaf;
   }
 
-  private static @Nullable String sqlStateOf(Throwable ex) {
+  private static @Nullable SQLException sqlExceptionOf(Throwable ex) {
     Throwable root = NestedExceptionUtils.getMostSpecificCause(ex);
-    return root instanceof SQLException sql ? sql.getSQLState() : null;
+    return root instanceof SQLException sql ? sql : null;
+  }
+
+  /**
+   * Whether the database reported a duplicate key (D-085): SQLState 23505 on PostgreSQL, or 23000
+   * with a vendor duplicate-key code, such as 1062 on MySQL. A JPA write reaches the handler as a
+   * plain {@link DataIntegrityViolationException} on both databases, and MySQL also uses 23000 for
+   * NOT NULL and foreign keys, so the SQLState alone does not tell them apart. Spring JDBC's
+   * SQLState translator keeps the vendor codes, so none is written here.
+   */
+  private static boolean isDuplicateKey(@Nullable SQLException cause) {
+    return cause != null
+        && SQL_STATE_TRANSLATOR.translate("classify integrity violation", null, cause)
+            instanceof DuplicateKeyException;
   }
 }
