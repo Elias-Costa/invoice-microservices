@@ -107,6 +107,11 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-069](#d-069--licença-mit-para-o-repositório) | 2026-11-21 | Licença MIT para o repositório | aceita | — |
 | [D-070](#d-070--alinhamento-do-agentsmd-à-v010) | 2026-11-21 | Alinhamento do `AGENTS.md` à v0.1.0 | aceita | — |
 | [D-071](#d-071--perfil-observability-fora-da-mitigação-do-r2) | 2026-11-21 | Perfil `observability` fora da mitigação do R2 | aceita | — |
+| [D-072](#d-072--mysql-no-estoque) | 2026-12-12 | MySQL no Estoque | aceita | ADR-004 |
+| [D-073](#d-073--versão-e-configuração-do-mysql) | 2026-12-12 | Versão e configuração do MySQL | aceita | ADR-004 |
+| [D-074](#d-074--common-no-postgresql-e-no-mysql) | 2026-12-12 | `common` no PostgreSQL e no MySQL | aceita | ADR-004 |
+| [D-075](#d-075--schema-do-estoque-no-mysql) | 2026-12-12 | Schema do Estoque no MySQL | aceita | ADR-004 |
+| [D-076](#d-076--dependências-do-mysql) | 2026-12-12 | Dependências do MySQL | aceita | — |
 
 ---
 
@@ -1112,5 +1117,75 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Consequências**: + o §13 deixa de oferecer ao avaliador um perfil que o Compose recusaria. − o plano de ter observabilidade opcional deixa de aparecer no registro de riscos, permanecendo na descrição da F2 em §11. O texto do risco em si continua descrevendo a stack como "Kafka + Keycloak + observabilidade", o que vale para o projeto completo e não para a v0.1.0.
 - **Y-statement**: no contexto do encerramento da v0.1.0, diante de uma mitigação que citava um perfil Compose inexistente, decidimos restringi-la ao perfil `tools` para que o §13 descreva o repositório entregue, aceitando perder ali o registro da observabilidade opcional.
 - **Documentos afetados**: `requisitos.md` §13.
+- **ADR**: —
+- **Substitui**: —
+
+### D-072 — MySQL no Estoque
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-029 encerrou a implementação na F1, com os dois serviços de domínio em PostgreSQL (C3, RNF-ARC-01). O objetivo agora é mostrar no portfólio persistência poliglota e o uso de MySQL num projeto que já tem testes de concorrência, idempotência e mensageria. Não há necessidade de negócio por trás da mudança. Como cada serviço tem o próprio banco, trocar o banco de um não afeta o outro. A ADR-004 ("Banco por serviço (PostgreSQL)"), prevista em `requisitos.md` §14, ainda não tem arquivo.
+- **Opções consideradas**: 1) levar o Estoque para o MySQL e manter o Faturamento no PostgreSQL. O Estoque não depende de `SEQUENCE`, usa as três peças técnicas do `common` (idempotência HTTP, deduplicação de eventos e outbox) e tem o teste de concorrência da baixa (`ConcurrentDebitIT`). 2) levar o Faturamento, que numera as notas com `invoice_number_seq`, recurso que o MySQL não tem, e cujo seed ajusta essa sequência (D-057). 3) criar outro projeto, pequeno, com Spring Boot e MySQL: mais rápido, mas não mostra os dois bancos convivendo nem os testes de concorrência no MySQL.
+- **Decisão**: (1), como exceção à D-029, executada na Fase 4 do plano local de implementação (F4-01 a F4-03). A ADR-004 é escrita em `docs/adr/0004-banco-por-servico.md` já com o MySQL no Estoque.
+- **Consequências**: + o projeto passa a mostrar persistência poliglota, com o `common` provado nos dois bancos e o teste de concorrência da baixa rodando no MySQL. − a implementação reabre depois da `v0.1.0`; o `common` passa a manter SQL nativo para dois bancos (D-074); a busca de produtos perde o índice trigrama (D-075).
+- **Y-statement**: no contexto de um projeto de portfólio com um banco por serviço, diante do objetivo de demonstrar MySQL ao lado do PostgreSQL, decidimos levar o Estoque para o MySQL e manter o Faturamento no PostgreSQL para mostrar persistência poliglota com o `common` e a concorrência testados nos dois bancos, aceitando reabrir a implementação como exceção à D-029.
+- **Documentos afetados**: `requisitos.md` C3, RNF-ARC-01, §8.2, §8.13, §14 (ADR-004), pilha, diagrama, portas e testes · `modelo-de-dados.md` · `README.md` · `AGENTS.md` · `docs/adr/0004-banco-por-servico.md` (a criar) · plano local de implementação (§2 e Fase 4). Os documentos versionados são alinhados na F4-03.
+- **ADR**: ADR-004
+- **Substitui**: —
+
+### D-073 — Versão e configuração do MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-072 leva o Estoque para o MySQL. Em quatro pontos, o comportamento padrão do MySQL difere do PostgreSQL de que os testes e as regras dependem: o isolamento das transações, a contagem de linhas que o driver informa, a sensibilidade a maiúsculas e acentos nas comparações e no `UNIQUE`, e o fuso horário. A D-021 cria por script, em cada banco PostgreSQL, um usuário de aplicação sem privilégios de administrador. A D-018 publica as portas dos bancos só em loopback. A ADR-001 fixa as versões da plataforma e está aceita.
+- **Opções consideradas**: 1) MySQL 8.4 LTS com ajustes que reproduzem o comportamento do PostgreSQL de que o projeto depende. 2) MySQL 8.4 LTS na configuração padrão, adaptando testes e código às diferenças; os testes de concorrência passariam a conviver com os bloqueios de intervalo (gap locks) do `REPEATABLE READ`. 3) uma versão Innovation (9.x), com suporte mais curto que a LTS.
+- **Decisão**: (1), com a imagem `mysql:8.4` no Compose e nos testes. O projeto precisa no mínimo da 8.0.19: `SKIP LOCKED` exige a 8.0.1, padrão por expressão a 8.0.13, `CHECK` aplicado a 8.0.16 e o alias `AS new` no `INSERT … ON DUPLICATE KEY UPDATE` a 8.0.19. Ajustes: isolamento `READ COMMITTED` no pool de conexões (`spring.datasource.hikari.transaction-isolation`), para valer no Compose e nos testes; `useAffectedRows=true` na URL do Connector/J, para o driver informar as linhas alteradas, e não as encontradas; collation `utf8mb4_0900_as_cs` nas tabelas, para que `=` e `UNIQUE` distingam maiúsculas e acentos como no PostgreSQL; `connectionTimeZone=UTC` na URL, mantendo `hibernate.jdbc.time_zone: UTC`. O usuário da aplicação é criado pela própria imagem (`MYSQL_DATABASE`, `MYSQL_USER` e `MYSQL_PASSWORD`), sem privilégios de administrador e sem script de init, com a mesma intenção da D-021. Como na D-021, as variáveis `MYSQL_*` têm valores de desenvolvimento no `.env.example` e os mesmos valores como default no `docker-compose.yml`. O serviço `mysql-stock` substitui o `postgres-stock` e publica a porta em `127.0.0.1:3307` (D-018), fora da 3306 para não colidir com um MySQL local, como as portas 5433 e 5434 do PostgreSQL.
+- **Consequências**: + os testes de concorrência e de deduplicação mantêm a mesma semântica nos dois bancos: sem bloqueios de intervalo, sem evento repetido contado como linha alterada e sem comparação que iguale maiúsculas e minúsculas ou letras com e sem acento. − parte do comportamento do Estoque depende de parâmetros na URL e no pool; removê-los muda o comportamento sem impedir a subida. A busca de produtos continua ignorando maiúsculas porque o Hibernate aplica `lower()`. A ADR-001 não muda: está aceita, e o PostgreSQL 16 continua valendo para o Faturamento. A versão do MySQL fica registrada nesta entrada e na ADR-004.
+- **Y-statement**: no contexto do Estoque em MySQL, diante das diferenças de comportamento padrão em relação ao PostgreSQL, decidimos usar o MySQL 8.4 LTS com isolamento `READ COMMITTED`, linhas alteradas no driver, collation sensível a maiúsculas e acentos e UTC para preservar a semântica de que os testes e as regras dependem, aceitando uma configuração que depende desses parâmetros.
+- **Documentos afetados**: `requisitos.md` §8.13 e tabela de pilha · `docker-compose.yml` · `.env.example` · `README.md` e `AGENTS.md` (portas) · `docs/adr/0004-banco-por-servico.md` (a criar).
+- **ADR**: ADR-004
+- **Substitui**: —
+
+### D-074 — `common` no PostgreSQL e no MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o `common`, usado pelos dois serviços, tem SQL nativo do PostgreSQL em cinco consultas que o MySQL não aceita. A reserva da chave de idempotência (`IdempotencyKeyRepository.claim`) usa `INSERT … ON CONFLICT … DO UPDATE … WHERE`, que só reaproveita a chave expirada. O registro do evento processado (`ProcessedEventRepository.insertIfAbsent`) usa `ON CONFLICT DO NOTHING`. As três exclusões em lote (chaves expiradas, eventos processados e outbox publicada) são escritas como `DELETE … WHERE (…) IN (SELECT … LIMIT n)`, porque o PostgreSQL não aceita `DELETE … LIMIT`; o MySQL recusa tanto `LIMIT` em subconsulta com `IN` quanto subconsulta na tabela do próprio `DELETE`. A seleção do lote da outbox (`lockPendingBatch`, com `FOR UPDATE SKIP LOCKED`) funciona igual no MySQL 8. Pela D-072, o Faturamento continua no PostgreSQL e o Estoque passa ao MySQL.
+- **Opções consideradas**: 1) uma versão de cada consulta por banco, escolhida na autoconfiguração pelo banco da conexão, sem propriedade nova. 2) a mesma separação, escolhida por propriedade explícita em cada serviço: mais uma configuração, que pode divergir do banco real. 3) consultas portáveis em JPQL, que perdem a atomicidade do `INSERT` com tratamento de conflito, da qual dependem a idempotência e a deduplicação (RN-16, RN-17).
+- **Decisão**: (1). A reserva da chave usa `INSERT … AS new ON DUPLICATE KEY UPDATE`, com cada coluna `= IF(<expirou>, new.coluna, coluna)` e `expires_at` por último, porque o MySQL aplica as atribuições da esquerda para a direita. O MySQL devolve 1 (inseriu), 2 (atualizou) ou 0 (manteve), e a versão MySQL converte esse retorno para o 1 ou 0 que o `IdempotencyKeyStore` espera. O registro do evento usa `INSERT … ON DUPLICATE KEY UPDATE event_id = event_id`, e não `INSERT IGNORE`, que também rebaixaria outros erros a aviso. As exclusões usam `DELETE … WHERE … ORDER BY … LIMIT n`. `IdempotencyKeyStore`, `ProcessedEventGuard`, `OutboxPublisher` e os três cleaners não mudam. `IdempotencyIT` e `OutboxMessagingIT` rodam contra os dois bancos, com um DDL de teste das tabelas técnicas para MySQL ao lado do `db/technical_tables.sql`.
+- **Consequências**: + os dois serviços seguem com as mesmas garantias de idempotência HTTP, deduplicação de eventos e outbox, provadas por teste nos dois bancos. − o `common` mantém duas versões de cinco consultas e dobra os próprios ITs; um terceiro banco exigiria outra versão. A forma de rodar os mesmos ITs nos dois bancos fica para a F4-01.
+- **Y-statement**: no contexto de um `common` compartilhado por um serviço em PostgreSQL e outro em MySQL, diante de consultas nativas que não têm forma portável com a mesma atomicidade, decidimos manter uma versão de cada consulta por banco, escolhida pelo banco da conexão, para que o `common` sirva aos dois com as mesmas garantias, aceitando manter e testar as duas versões.
+- **Documentos afetados**: `modelo-de-dados.md` §6.1–§6.3 (diferenças no MySQL) · `requisitos.md` (testes).
+- **ADR**: ADR-004
+- **Substitui**: —
+
+### D-075 — Schema do Estoque no MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: pela D-072, o Estoque passa ao MySQL. O schema dele (V1 a V5 e `R__seed_demo.sql`) usa recursos do PostgreSQL sem equivalente direto: a extensão `pg_trgm` e o índice GIN `ix_products_search_trgm`; os tipos `uuid`, `timestamptz`, `numeric`, `jsonb` e `text`; os padrões `now()` e `'{}'::jsonb`; `CHECK` com expressão regular (`~`); os índices parciais `ux_stock_movements_invoice_product`, `ix_stock_movements_reference`, `ux_invoice_debits_confirmed` e `ix_outbox_events_pending`; `COMMENT ON`; e, no seed, um bloco `DO $$ … $$` condicionado ao placeholder `${seed}`, com `ON CONFLICT DO NOTHING`, `interval` e `::jsonb`. O `ddl-auto=validate` confere os tipos das colunas contra as entidades.
+- **Opções consideradas**: 1) o Estoque roda só no MySQL: migrações MySQL equivalentes às V1–V5, e as migrações PostgreSQL saem do código e ficam no histórico do Git. 2) manter migrações para os dois bancos em pastas separadas, com o Estoque capaz de subir em qualquer um: dobra os testes do Estoque sem ganho para o portfólio.
+- **Decisão**: (1). Tipos `BINARY(16)`, `DATETIME(6)` gravando UTC, `DECIMAL`, `JSON` e `TEXT`, conferidos pelo `ddl-auto=validate`. Padrões `CURRENT_TIMESTAMP(6)` e `(JSON_OBJECT())`. `CHECK` com `REGEXP_LIKE(code, '…', 'c')`, sensível a maiúsculas. `ux_stock_movements_invoice_product` e `ix_stock_movements_reference` perdem a condição parcial e continuam, respectivamente, único e comum: o `CHECK` garante que `reference_id` só é preenchido na baixa por nota, e o `UNIQUE` do MySQL aceita vários `NULL`. `ux_invoice_debits_confirmed` vira uma coluna gerada `STORED` (`IF(outcome = 'CONFIRMED', invoice_id, NULL)`) com `UNIQUE`. `ix_outbox_events_pending` vira um índice composto em `published_at`, `failed_at` e `created_at`. Comentários na própria definição (`COMMENT '…'`). A busca por código e descrição continua com `lower(...) LIKE lower(...)`, sem índice; `FULLTEXT` foi descartado porque busca por palavra e mudaria o resultado. O seed fica numa pasta que o Flyway só lê no perfil `demo` (`spring.flyway.locations`), com `INSERT … ON DUPLICATE KEY UPDATE id = id`, `UUID_TO_BIN('…')` e `NOW(6) - INTERVAL 30 DAY`.
+- **Consequências**: + o schema no MySQL mantém as mesmas regras de integridade: formato do código, uma única baixa confirmada por nota e uma única movimentação de baixa por nota e produto. − a busca de produtos fica sem índice, o que não pesa no volume da demonstração; a coluna gerada existe só para sustentar o `UNIQUE`; o histórico de migrações do Estoque recomeça num banco novo, e a regra de nunca editar migração revisada continua valendo dentro de cada histórico. O volume `postgres-stock-data` fica sem uso depois da F4-03, e apagá-lo cabe ao humano. A primeira migração precisa confirmar que o MySQL 8.4 aceita `REGEXP_LIKE` dentro de um `CHECK` e que o Hibernate 7 espera `BINARY(16)` e `DATETIME(6)` para `UUID` e `Instant`.
+- **Y-statement**: no contexto do Estoque em MySQL, diante de um schema escrito com recursos próprios do PostgreSQL, decidimos reescrever as migrações para o MySQL, com coluna gerada no lugar do índice parcial da baixa confirmada e seed restrito ao perfil `demo`, para manter as mesmas regras de integridade, aceitando a busca de produtos sem índice e um histórico de migrações novo.
+- **Documentos afetados**: `modelo-de-dados.md` (tabelas do Estoque, índices, seed e Apêndice A) · `requisitos.md` (testes) · plano local de implementação (F4-02).
+- **ADR**: ADR-004
+- **Substitui**: —
+
+### D-076 — Dependências do MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: as D-072 a D-075 exigem o driver, o suporte do Flyway e o módulo do Testcontainers para MySQL. O Estoque usa hoje `org.postgresql:postgresql` e `flyway-database-postgresql` em `runtime` e `testcontainers-postgresql` em `test`; o `common` usa o driver e o Testcontainers do PostgreSQL só em teste. Trocar dependência exige decisão do humano (`AGENTS.md`).
+- **Opções consideradas**: 1) usar as versões da gestão de dependências do Spring Boot 4.1.1, que inclui `mysql-connector-j`, `flyway-mysql` e, pelo Testcontainers 2.0.5, `testcontainers-mysql`. 2) fixar versões no `pom.xml` de cada módulo: mais um ponto de manutenção, sem necessidade.
+- **Decisão**: (1). No Estoque, entram `com.mysql:mysql-connector-j` e `org.flywaydb:flyway-mysql` em `runtime` e `org.testcontainers:testcontainers-mysql` em `test`; saem `org.postgresql:postgresql`, `flyway-database-postgresql` e `testcontainers-postgresql`. No `common`, entram `mysql-connector-j` e `testcontainers-mysql` em `test`, ao lado das do PostgreSQL.
+- **Consequências**: + as versões seguem a plataforma (ADR-001), sem número fixado nos módulos. − o `common` carrega em teste dois drivers e dois módulos do Testcontainers.
+- **Y-statement**: no contexto da migração do Estoque para o MySQL, diante da necessidade de driver, suporte do Flyway e Testcontainers, decidimos usar os artefatos MySQL geridos pelo Spring Boot para manter as versões alinhadas à plataforma, aceitando dois drivers nos testes do `common`.
+- **Documentos afetados**: `requisitos.md` (tabela de pilha) · plano local de implementação (F4-01 e F4-02).
 - **ADR**: —
 - **Substitui**: —
