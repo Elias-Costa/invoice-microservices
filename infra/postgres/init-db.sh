@@ -3,9 +3,9 @@
 # (diretório de dados vazio), pelo entrypoint da imagem oficial `postgres`, como superusuário.
 #
 # Cria uma role de aplicação SEM privilégios de superusuário e o banco de que ela é owner (D-021).
-# O mesmo script serve os dois containers (postgres-stock, postgres-billing); o que muda são as
-# variáveis definidas no docker-compose.yml:
-#   APP_DB_NAME      nome do banco (stock_db | billing_db)
+# Serve ao container postgres-billing; o Estoque usa MySQL, cujo usuário a própria imagem cria
+# (D-073, D-090). As variáveis vêm do docker-compose.yml:
+#   APP_DB_NAME      nome do banco (billing_db)
 #   APP_DB_USER      role de aplicação, owner do banco
 #   APP_DB_PASSWORD  senha da role
 #

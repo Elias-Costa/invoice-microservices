@@ -10,37 +10,38 @@
 
 name: invoice-microservices
 
-# Configuração comum aos dois bancos (um por serviço — C3, ADR-004). O script de init cria a
-# role de aplicação e o banco a partir de APP_DB_* (D-021).
-x-postgres: &postgres
-  image: postgres:16-alpine
-  restart: unless-stopped
-  networks: [internal]
-  healthcheck:
-    # Via TCP (-h): durante o init o servidor temporário só escuta no socket Unix,
-    # então o probe não dá falso positivo antes de os scripts de init terminarem.
-    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER:-postgres}\""]
-    interval: 5s
-    timeout: 5s
-    retries: 10
-    start_period: 10s
-
+# Um banco por serviço (C3, ADR-004): MySQL no Estoque e PostgreSQL no Faturamento (D-072).
 services:
-  postgres-stock:
-    <<: *postgres
+  # A própria imagem cria `stock_db` e o usuário da aplicação, com privilégios só nesse banco e
+  # sem privilégios de administrador (D-073). `root` serve só à administração (D-088).
+  mysql-stock:
+    image: mysql:8.4
+    restart: unless-stopped
+    networks: [internal]
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      APP_DB_NAME: stock_db
-      APP_DB_USER: ${POSTGRES_STOCK_USER:-stock_user}
-      APP_DB_PASSWORD: ${POSTGRES_STOCK_PASSWORD:-stock_pass}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: stock_db
+      MYSQL_USER: ${MYSQL_STOCK_USER:-stock_user}
+      MYSQL_PASSWORD: ${MYSQL_STOCK_PASSWORD:-stock_pass}
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:3307:3306"
     volumes:
-      - postgres-stock-data:/var/lib/postgresql/data
-      - ./infra/postgres/init-db.sh:/docker-entrypoint-initdb.d/10-init-db.sh:ro
+      - mysql-stock-data:/var/lib/mysql
+    healthcheck:
+      # Via TCP (-h): durante o init o servidor temporário roda com --skip-networking, então o
+      # probe não dá falso positivo antes de o banco e o usuário existirem. Sem credenciais, o
+      # `ping` sai com 0 sempre que o servidor responde, mesmo com acesso negado.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
+  # O script de init cria a role de aplicação e o banco a partir de APP_DB_* (D-021).
   postgres-billing:
-    <<: *postgres
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks: [internal]
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       APP_DB_NAME: billing_db
@@ -51,6 +52,14 @@ services:
     volumes:
       - postgres-billing-data:/var/lib/postgresql/data
       - ./infra/postgres/init-db.sh:/docker-entrypoint-initdb.d/10-init-db.sh:ro
+    healthcheck:
+      # Via TCP (-h): durante o init o servidor temporário só escuta no socket Unix,
+      # então o probe não dá falso positivo antes de os scripts de init terminarem.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER:-postgres}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   # A imagem do Kafka roda como appuser (uid 1000) e um volume nomeado nasce root:root;
   # este serviço de uma execução só ajusta o dono do diretório de dados (D-019).
@@ -110,7 +119,7 @@ services:
       dockerfile: stock-service/Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres-stock:
+      mysql-stock:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -119,8 +128,8 @@ services:
       - "127.0.0.1:8081:8081"
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker,demo}
-      POSTGRES_STOCK_USER: ${POSTGRES_STOCK_USER:-stock_user}
-      POSTGRES_STOCK_PASSWORD: ${POSTGRES_STOCK_PASSWORD:-stock_pass}
+      MYSQL_STOCK_USER: ${MYSQL_STOCK_USER:-stock_user}
+      MYSQL_STOCK_PASSWORD: ${MYSQL_STOCK_PASSWORD:-stock_pass}
 
   billing-service:
     build:
@@ -201,6 +210,6 @@ networks:
   internal:
 
 volumes:
-  postgres-stock-data:
+  mysql-stock-data:
   postgres-billing-data:
   kafka-data:
