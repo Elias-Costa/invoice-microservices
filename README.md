@@ -3,6 +3,7 @@
 ![Java 21](https://img.shields.io/badge/Java-21-007396?logo=openjdk&logoColor=white)
 ![Spring Boot 4.1.1](https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot&logoColor=white)
 ![Angular 22.3](https://img.shields.io/badge/Angular-22.3-DD0031?logo=angular&logoColor=white)
+![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Apache Kafka 4.2.1](https://img.shields.io/badge/Apache_Kafka-4.2.1-231F20?logo=apachekafka&logoColor=white)
 ![Docker Compose v2](https://img.shields.io/badge/Docker_Compose-v2-2496ED?logo=docker&logoColor=white)
@@ -11,7 +12,7 @@
 
 Projeto de portfólio para cadastrar produtos e clientes, acompanhar movimentações de estoque e fechar notas fiscais internas. Ao selecionar **Imprimir**, o Faturamento inicia o fechamento assíncrono. A nota fecha quando o Estoque confirma a baixa. Se faltar saldo, a nota volta a ficar aberta, com o motivo disponível para correção.
 
-A `v0.1.0` é uma demonstração local sem login. As notas representam documentos internos simplificados para demonstrar o fluxo, sem integração com a SEFAZ.
+A `v0.2.0` é uma demonstração local sem login. As notas representam documentos internos simplificados para demonstrar o fluxo, sem integração com a SEFAZ.
 
 ![Lista de notas fiscais com os status Aberta, Cancelada e Fechada, filtros por status, cliente e período, e o botão Imprimir nas notas abertas](docs/images/notas-fiscais.png)
 
@@ -24,7 +25,7 @@ flowchart LR
     Gateway -->|"/api/stock"| Stock["stock-service"]
     Gateway -->|"/api/billing"| Billing["billing-service"]
     Billing -->|"Consulta de produtos por HTTP"| Stock
-    Stock --> StockDb[("PostgreSQL / stock_db")]
+    Stock --> StockDb[("MySQL / stock_db")]
     Billing --> BillingDb[("PostgreSQL / billing_db")]
     Billing -->|"Solicita baixa"| Kafka["Apache Kafka"]
     Kafka -->|"Entrega solicitação"| Stock
@@ -32,7 +33,11 @@ flowchart LR
     Kafka -->|"Entrega resultado"| Billing
 ```
 
-Os serviços de domínio usam Java 21, Spring Boot 4 e arquitetura hexagonal, cada um com seu banco PostgreSQL. Quando uma mudança de estado gera um evento da Saga, o serviço grava a mudança e o evento na Outbox em uma única transação. O Kafka transporta os eventos, os consumidores tratam reentregas de forma idempotente e o bloqueio otimista protege o saldo de baixas concorrentes. A interface consulta o status até o fechamento, a rejeição ou o limite do acompanhamento automático.
+Os serviços de domínio usam Java 21, Spring Boot 4 e arquitetura hexagonal, cada um com seu banco: MySQL no Estoque e PostgreSQL no Faturamento. Quando uma mudança de estado gera um evento da Saga, o serviço grava a mudança e o evento na Outbox em uma única transação. O Kafka transporta os eventos, os consumidores tratam reentregas de forma idempotente e o bloqueio otimista protege o saldo de baixas concorrentes. A interface consulta o status até o fechamento, a rejeição ou o limite do acompanhamento automático.
+
+### Por que dois bancos
+
+Cada serviço é dono do próprio banco, então a escolha do banco é local a ele. A `v0.1.0` usava PostgreSQL nos dois; a `v0.2.0` levou o Estoque para o MySQL 8.4 para mostrar persistência poliglota, sem necessidade de negócio por trás. A API, as telas e os fluxos não mudaram. O módulo `common` concentra o que depende do banco nos dois serviços — idempotência HTTP, deduplicação de eventos e Outbox — e mantém uma versão por banco das consultas nativas que diferem, escolhida pelo banco da conexão em [`DatabasePlatform`](backend/common/src/main/java/dev/eliascosta/invoice/common/persistence/DatabasePlatform.java). Os mesmos testes de integração do `common` rodam contra os dois bancos, e o teste de concorrência da baixa roda no MySQL. No MySQL, o Estoque usa isolamento `READ COMMITTED`, `useAffectedRows=true` no driver e collation sensível a maiúsculas e acentos, para manter a semântica que os testes e as regras esperam. [Decisão sobre o banco por serviço](docs/adr/0004-banco-por-servico.md)
 
 ## Execução local
 
@@ -45,7 +50,7 @@ docker compose up --build -d --wait
 docker compose ps --all
 ```
 
-A stack padrão sobe oito contêineres: dois PostgreSQL, o Kafka, os três serviços Java, o frontend em Nginx e o `kafka-init`, que prepara o volume e encerra. As quatro imagens da aplicação somam cerca de 1,4 GB, além das imagens base de PostgreSQL e Kafka. O primeiro `--build` compila os quatro módulos Maven e roda `npm ci` com o build de produção do Angular, o que leva alguns minutos. O `--wait` espera pelos healthchecks sem limite de tempo; acrescente `--wait-timeout 600` para falhar com mensagem em vez de esperar indefinidamente. O [plano de riscos](docs/requisitos.md#13-riscos-e-mitigações) estimou cerca de 6 GB de memória para a stack completa prevista no projeto — a `v0.1.0` não sobe Keycloak nem observabilidade, então a folga necessária é menor.
+A stack padrão sobe oito contêineres: o MySQL do Estoque, o PostgreSQL do Faturamento, o Kafka, os três serviços Java, o frontend em Nginx e o `kafka-init`, que prepara o volume e encerra. As quatro imagens da aplicação somam cerca de 1,4 GB, além das imagens base de MySQL, PostgreSQL e Kafka. O primeiro `--build` compila os quatro módulos Maven e roda `npm ci` com o build de produção do Angular, o que leva alguns minutos. O `--wait` espera pelos healthchecks sem limite de tempo; acrescente `--wait-timeout 600` para falhar com mensagem em vez de esperar indefinidamente. O [plano de riscos](docs/requisitos.md#13-riscos-e-mitigações) estimou cerca de 6 GB de memória para a stack completa prevista no projeto — a `v0.1.0` não sobe Keycloak nem observabilidade, então a folga necessária é menor.
 
 Abra [localhost:4200](http://localhost:4200). Os perfis `docker,demo` carregam os dados de demonstração no primeiro uso. O Compose usa os valores padrão documentados em [`.env.example`](.env.example).
 
@@ -55,7 +60,7 @@ Abra [localhost:4200](http://localhost:4200). Os perfis `docker,demo` carregam o
 | Gateway | `http://localhost:8080` | Entrada HTTP da API |
 | Estoque | `http://localhost:8081` | Acesso direto ao `stock-service` |
 | Faturamento | `http://localhost:8082` | Acesso direto ao `billing-service` |
-| PostgreSQL do Estoque | `127.0.0.1:5433` | `stock_db` |
+| MySQL do Estoque | `127.0.0.1:3307` | `stock_db` |
 | PostgreSQL do Faturamento | `127.0.0.1:5434` | `billing_db` |
 | Kafka | `localhost:9092` | Broker para clientes no host |
 | Kafka UI | `http://localhost:8090` | Inspeção de tópicos, disponível com o perfil `tools` |
@@ -111,7 +116,7 @@ npm --prefix frontend test -- --watch=false
 npm --prefix frontend run build
 ```
 
-A suíte do backend reúne 41 classes de teste: 15 de integração que sobem PostgreSQL e Kafka reais com Testcontainers, duas que verificam as fronteiras da arquitetura com ArchUnit — o build falha se o domínio importar Spring, JPA ou Kafka — e uma que põe duas impressões em disputa pela última unidade de um produto. O frontend tem 23 specs em Vitest.
+A suíte do backend reúne 44 classes de teste: 17 de integração que sobem MySQL, PostgreSQL e Kafka reais com Testcontainers — as do `common` rodam duas vezes, uma em cada banco —, duas que verificam as fronteiras da arquitetura com ArchUnit — o build falha se o domínio importar Spring, JPA ou Kafka — e uma que põe duas impressões em disputa pela última unidade de um produto, no MySQL. O frontend tem 23 specs em Vitest.
 
 No PowerShell, rode `.\mvnw.cmd -q verify` dentro de `backend/`. Use `npm.cmd` no lugar de `npm` se a política de execução do PowerShell bloquear o script do npm.
 
@@ -128,6 +133,7 @@ A F1 corresponde à entrega de portfólio. A F2 reúne propostas de autenticaç�
 - [Requisitos](docs/requisitos.md)
 - [Modelo de dados](docs/modelo-de-dados.md)
 - [Decisão sobre as versões da plataforma](docs/adr/0001-versoes-da-plataforma.md)
+- [Decisão sobre o banco por serviço](docs/adr/0004-banco-por-servico.md)
 
 ## Licença
 

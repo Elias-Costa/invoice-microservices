@@ -6,7 +6,7 @@
 | Versão do documento | 1.0 |
 | Data | 2026-09-12 |
 | Status | Aprovado para desenvolvimento |
-| SGBD | PostgreSQL 16 |
+| SGBD | MySQL 8.4 LTS (`stock_db`) e PostgreSQL 16 (`billing_db`) |
 | Documentos relacionados | [Documento de Requisitos](requisitos.md) (§8.5 traz o resumo; este documento é a referência detalhada) |
 
 ---
@@ -39,14 +39,14 @@ Este documento define o modelo de dados físico e lógico do sistema: bancos, ta
 
 ### 1.2 Escopo
 
-Dois bancos PostgreSQL independentes, um por microsserviço:
+Dois bancos independentes, um por microsserviço ([ADR-004](adr/0004-banco-por-servico.md)):
 
-| Banco | Serviço | Conteúdo |
-|---|---|---|
-| `stock_db` | `stock-service` | Produtos, movimentações de estoque, registro de baixas por nota, tabelas técnicas |
-| `billing_db` | `billing-service` | Clientes, notas fiscais, itens, histórico de status, tabelas técnicas |
+| Banco | Serviço | SGBD | Conteúdo |
+|---|---|---|---|
+| `stock_db` | `stock-service` | MySQL 8.4 LTS | Produtos, movimentações de estoque, registro de baixas por nota, tabelas técnicas |
+| `billing_db` | `billing-service` | PostgreSQL 16 | Clientes, notas fiscais, itens, histórico de status, tabelas técnicas |
 
-Os dois bancos atendem à demonstração da `v0.1.0`. A proposta de autenticação da F2 prevê um banco próprio para o Keycloak. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
+Os dois bancos atendem à demonstração da `v0.2.0`. Na `v0.1.0`, o `stock_db` também era PostgreSQL, e o DDL dessa versão fica na tag `v0.1.0` ([D-072](decisions.md#d-072--mysql-no-estoque), [D-089](decisions.md#d-089--estoque-em-mysql-no-modelo-de-dados)). A proposta de autenticação da F2 prevê um banco próprio para o Keycloak. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
 
 ---
 
@@ -66,27 +66,29 @@ Cada serviço é dono exclusivo do seu banco. Não existem foreign keys físicas
 | Chave estrangeira | `fk_<tabela>_<referência>` | `fk_invoice_items_invoice` |
 | Unique | `uk_<tabela>_<colunas>` | `uk_products_code` |
 | Check | `ck_<tabela>_<assunto>` | `ck_products_balance` |
-| Índice | `ix_<tabela>_<colunas>`; único parcial: `ux_…` | `ix_invoices_status_created` |
+| Índice | `ix_<tabela>_<colunas>`; único que protege uma regra (parcial no PostgreSQL): `ux_…` | `ix_invoices_status_created` |
 | Sequence | `<assunto>_seq` | `invoice_number_seq` |
 | Enumerações | `varchar` + `CHECK`, valores em `UPPER_SNAKE` | `'INVOICE_DEBIT'` |
 
-Nomes de tabelas e colunas em inglês; comentários (`COMMENT ON`) em português.
+Nomes de tabelas e colunas em inglês; comentários em português (`COMMENT ON` no PostgreSQL; `COMMENT` na própria definição, no MySQL).
 
 ### 2.3 Tipos padrão
 
-| Conceito | Tipo PostgreSQL | Tipo Java | Observação |
-|---|---|---|---|
-| Identificador | `uuid` | `java.util.UUID` | Gerado pela aplicação (v4) no construtor do agregado |
-| Número sequencial | `bigint` + `sequence` | `long` | Somente `invoices.number` |
-| Dinheiro | `numeric(15,2)` | `BigDecimal` (VO `Money`) | Escala 2, `HALF_UP`; nunca `float/double` |
-| Quantidade | `integer` | `int` (VO `Quantity`) | Unidades inteiras |
-| Texto curto | `varchar(n)` | `String` | Limite explícito sempre |
-| Texto longo | `text` | `String` | Apenas `last_error` em outbox |
-| Data/hora | `timestamptz` | `java.time.Instant` | Sempre UTC; JDBC `hibernate.jdbc.time_zone=UTC` |
-| Booleano | `boolean` | `boolean` | `NOT NULL` com default |
-| Enumeração | `varchar(n)` + `CHECK` | `enum` Java | `@Enumerated(EnumType.STRING)`; sem tipo `ENUM` do PG (evolução mais simples) |
-| Documento JSON | `jsonb` | `String`/`JsonNode` | Payload de eventos, respostas idempotentes |
-| Versão otimista | `bigint` | `long` | `@Version` |
+| Conceito | Tipo PostgreSQL (`billing_db`) | Tipo MySQL (`stock_db`) | Tipo Java | Observação |
+|---|---|---|---|---|
+| Identificador | `uuid` | `BINARY(16)` | `java.util.UUID` | Gerado pela aplicação (v4) no construtor do agregado. No MySQL, os 16 bytes na ordem do UUID, como o Hibernate grava (`UUID_TO_BIN` sem troca de ordem) |
+| Número sequencial | `bigint` + `sequence` | — | `long` | Somente `invoices.number` |
+| Dinheiro | `numeric(15,2)` | `DECIMAL(15,2)` | `BigDecimal` (VO `Money`) | Escala 2, `HALF_UP`; nunca `float/double` |
+| Quantidade | `integer` | `INT` | `int` (VO `Quantity`) | Unidades inteiras |
+| Texto curto | `varchar(n)` | `VARCHAR(n)` | `String` | Limite explícito sempre |
+| Texto longo | `text` | `TEXT` | `String` | Apenas `last_error` em outbox |
+| Data/hora | `timestamptz` | `DATETIME(6)` | `java.time.Instant` | Sempre UTC; JDBC `hibernate.jdbc.time_zone=UTC` e, no MySQL, `connectionTimeZone=UTC` na URL |
+| Booleano | `boolean` | `BOOLEAN` | `boolean` | `NOT NULL` com default |
+| Enumeração | `varchar(n)` + `CHECK` | `VARCHAR(n)` + `CHECK` | `enum` Java | `@Enumerated(EnumType.STRING)`; sem tipo `ENUM` do banco (evolução mais simples) |
+| Documento JSON | `jsonb` | `JSON` | `String`/`JsonNode` | Payload de eventos, respostas idempotentes |
+| Versão otimista | `bigint` | `BIGINT` | `long` | `@Version` |
+
+No MySQL, quatro ajustes preservam o comportamento do PostgreSQL de que os testes e as regras dependem ([D-073](decisions.md#d-073--versão-e-configuração-do-mysql)): isolamento `READ COMMITTED` no pool de conexões, para evitar os bloqueios de intervalo do `REPEATABLE READ`; `useAffectedRows=true` na URL, para o driver informar as linhas alteradas, e não as encontradas; collation `utf8mb4_0900_as_cs` em todas as tabelas, para `=` e `UNIQUE` distinguirem maiúsculas e acentos; e `connectionTimeZone=UTC` na URL.
 
 ### 2.4 Identificadores
 
@@ -100,9 +102,9 @@ Todas as tabelas de agregados possuem:
 
 | Coluna | Tipo | Regra |
 |---|---|---|
-| `created_at` | `timestamptz NOT NULL DEFAULT now()` | Preenchida pelo banco ou por `@CreationTimestamp` |
+| `created_at` | `timestamptz NOT NULL DEFAULT now()` (MySQL: `DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)`) | Preenchida pelo banco ou por `@CreationTimestamp` |
 | `created_by` | `varchar(100) NOT NULL` | `preferred_username` do JWT; `system` para operações internas (consumidores Kafka, jobs) |
-| `updated_at` | `timestamptz` | `@UpdateTimestamp` |
+| `updated_at` | `timestamptz` (MySQL: `DATETIME(6)`) | `@UpdateTimestamp` |
 | `updated_by` | `varchar(100)` | idem `created_by` |
 
 Tabelas append-only (`stock_movements`, `invoice_status_history`, `processed_events`) têm apenas `created_*`/`*_at`.
@@ -169,55 +171,58 @@ Linhas contínuas: foreign keys físicas. Linhas tracejadas: referências lógic
 
 ## 4. Banco `stock_db` (stock-service)
 
+MySQL 8.4 LTS ([D-072](decisions.md#d-072--mysql-no-estoque), [D-075](decisions.md#d-075--schema-do-estoque-no-mysql)). Todas as tabelas usam `ENGINE = InnoDB`, charset `utf8mb4` e collation `utf8mb4_0900_as_cs`, e os UUIDs ficam em `BINARY(16)` ([§2.3](#23-tipos-padrão)).
+
 ### 4.1 Diagrama ER
 
 ```mermaid
 erDiagram
     products ||--o{ stock_movements : "gera"
     products {
-        uuid id PK
+        binary(16) id PK
         varchar(30) code UK
         varchar(200) description
-        numeric(15_2) unit_price
-        integer balance
+        decimal(15_2) unit_price
+        int balance
         boolean active
         bigint version
         varchar(100) created_by
-        timestamptz created_at
+        datetime(6) created_at
         varchar(100) updated_by
-        timestamptz updated_at
+        datetime(6) updated_at
     }
     stock_movements {
-        uuid id PK
-        uuid product_id FK
+        binary(16) id PK
+        binary(16) product_id FK
         varchar(20) type
-        integer quantity
-        integer balance_after
+        int quantity
+        int balance_after
         varchar(200) reason
-        uuid reference_id
+        binary(16) reference_id
         bigint reference_number
         varchar(100) created_by
-        timestamptz created_at
+        datetime(6) created_at
     }
     invoice_debits {
-        uuid print_request_id PK
-        uuid invoice_id
+        binary(16) print_request_id PK
+        binary(16) invoice_id
         bigint invoice_number
-        uuid request_event_id UK
+        binary(16) request_event_id UK
         varchar(20) outcome
         varchar(30) reason
-        jsonb details
-        timestamptz processed_at
+        json details
+        datetime(6) processed_at
+        binary(16) confirmed_invoice_id UK "coluna gerada"
     }
     outbox_events {
-        uuid id PK
+        binary(16) id PK
     }
     processed_events {
-        uuid event_id PK
+        binary(16) event_id PK
         varchar(100) consumer_group PK
     }
     idempotency_keys {
-        uuid idempotency_key PK
+        binary(16) idempotency_key PK
         varchar(100) user_id PK
     }
 ```
@@ -228,25 +233,25 @@ Agregado raiz **Product**. Um registro por produto cadastrado.
 
 | Coluna | Tipo | Null | Default | Descrição |
 |---|---|---|---|---|
-| `id` | `uuid` | não | — | Identificador técnico |
-| `code` | `varchar(30)` | não | — | Código de negócio, único, maiúsculas, imutável (RN-01) |
-| `description` | `varchar(200)` | não | — | Nome/descrição do produto |
-| `unit_price` | `numeric(15,2)` | não | — | Preço unitário de venda, ≥ 0 |
-| `balance` | `integer` | não | `0` | Saldo atual em estoque, ≥ 0 (RN-02); alterado apenas via movimentação (RN-05) |
-| `active` | `boolean` | não | `true` | Exclusão lógica (RN-03, RN-04) |
-| `version` | `bigint` | não | `0` | Locking otimista |
-| `created_by` | `varchar(100)` | não | — | Usuário criador |
-| `created_at` | `timestamptz` | não | `now()` | |
-| `updated_by` | `varchar(100)` | sim | — | |
-| `updated_at` | `timestamptz` | sim | — | |
+| `id` | `BINARY(16)` | não | — | Identificador técnico |
+| `code` | `VARCHAR(30)` | não | — | Código de negócio, único, maiúsculas, imutável (RN-01) |
+| `description` | `VARCHAR(200)` | não | — | Nome/descrição do produto |
+| `unit_price` | `DECIMAL(15,2)` | não | — | Preço unitário de venda, ≥ 0 |
+| `balance` | `INT` | não | `0` | Saldo atual em estoque, ≥ 0 (RN-02); alterado apenas via movimentação (RN-05) |
+| `active` | `BOOLEAN` | não | `TRUE` | Exclusão lógica (RN-03, RN-04) |
+| `version` | `BIGINT` | não | `0` | Locking otimista |
+| `created_by` | `VARCHAR(100)` | não | — | Usuário criador |
+| `created_at` | `DATETIME(6)` | não | `CURRENT_TIMESTAMP(6)` | |
+| `updated_by` | `VARCHAR(100)` | sim | — | |
+| `updated_at` | `DATETIME(6)` | sim | — | |
 
 **Constraints**
 
 | Nome | Tipo | Definição |
 |---|---|---|
 | `pk_products` | PK | `(id)` |
-| `uk_products_code` | UNIQUE | `(code)` — a aplicação normaliza para maiúsculas e sem espaços antes de gravar |
-| `ck_products_code_format` | CHECK | `code ~ '^[A-Z0-9][A-Z0-9._-]{0,29}$'` |
+| `uk_products_code` | UNIQUE | `(code)` — a aplicação normaliza para maiúsculas e sem espaços antes de gravar; a collation `utf8mb4_0900_as_cs` distingue maiúsculas e acentos |
+| `ck_products_code_format` | CHECK | `REGEXP_LIKE(code, '^[A-Z0-9][A-Z0-9._-]{0,29}$', 'c')` — a flag `c` torna a comparação sensível a maiúsculas |
 | `ck_products_unit_price` | CHECK | `unit_price >= 0` |
 | `ck_products_balance` | CHECK | `balance >= 0` — última linha de defesa contra saldo negativo |
 
@@ -255,7 +260,8 @@ Agregado raiz **Product**. Um registro por produto cadastrado.
 | Nome | Definição | Uso |
 |---|---|---|
 | `ix_products_active_code` | `(active, code)` | Listagem padrão (`active = true` ordenada por código) |
-| `ix_products_search_trgm` | `GIN (code gin_trgm_ops, description gin_trgm_ops)` | Busca `ILIKE '%termo%'` (RF-PRD-02); requer extensão `pg_trgm` |
+
+A busca por trecho de código ou descrição (RF-PRD-02) chega ao MySQL como `lower(code) LIKE lower(?)` e `lower(description) LIKE lower(?)`, gerados pelo Hibernate, e percorre a tabela. O MySQL não tem índice equivalente ao trigrama do PostgreSQL, e o `FULLTEXT` busca por palavra, o que mudaria o resultado (D-075).
 
 ### 4.3 `stock_movements`
 
@@ -263,16 +269,16 @@ Agregado **StockMovement**, append-only. Registro imutável de toda alteração 
 
 | Coluna | Tipo | Null | Default | Descrição |
 |---|---|---|---|---|
-| `id` | `uuid` | não | — | |
-| `product_id` | `uuid` | não | — | FK → `products.id` |
-| `type` | `varchar(20)` | não | — | `INITIAL`, `INBOUND`, `OUTBOUND`, `INVOICE_DEBIT` |
-| `quantity` | `integer` | não | — | Quantidade movimentada (sempre positiva; o sinal é dado por `type`). `INITIAL` admite 0 |
-| `balance_after` | `integer` | não | — | Saldo do produto imediatamente após a movimentação |
-| `reason` | `varchar(200)` | sim | — | Motivo informado pelo usuário; obrigatório para `INBOUND`/`OUTBOUND` |
-| `reference_id` | `uuid` | sim | — | `invoices.id` (lógico) quando `INVOICE_DEBIT`; nulo nos demais |
-| `reference_number` | `bigint` | sim | — | `invoices.number` (snapshot) para exibição |
-| `created_by` | `varchar(100)` | não | — | Usuário ou `requestedBy` do evento |
-| `created_at` | `timestamptz` | não | `now()` | |
+| `id` | `BINARY(16)` | não | — | |
+| `product_id` | `BINARY(16)` | não | — | FK → `products.id` |
+| `type` | `VARCHAR(20)` | não | — | `INITIAL`, `INBOUND`, `OUTBOUND`, `INVOICE_DEBIT` |
+| `quantity` | `INT` | não | — | Quantidade movimentada (sempre positiva; o sinal é dado por `type`). `INITIAL` admite 0 |
+| `balance_after` | `INT` | não | — | Saldo do produto imediatamente após a movimentação |
+| `reason` | `VARCHAR(200)` | sim | — | Motivo informado pelo usuário; obrigatório para `INBOUND`/`OUTBOUND` |
+| `reference_id` | `BINARY(16)` | sim | — | `invoices.id` (lógico) quando `INVOICE_DEBIT`; nulo nos demais |
+| `reference_number` | `BIGINT` | sim | — | `invoices.number` (snapshot) para exibição |
+| `created_by` | `VARCHAR(100)` | não | — | Usuário ou `requestedBy` do evento |
+| `created_at` | `DATETIME(6)` | não | `CURRENT_TIMESTAMP(6)` | |
 
 **Constraints**
 
@@ -291,8 +297,8 @@ Agregado **StockMovement**, append-only. Registro imutável de toda alteração 
 | Nome | Definição | Uso |
 |---|---|---|
 | `ix_stock_movements_product_created` | `(product_id, created_at DESC)` | Histórico do produto paginado (RF-STK-02) |
-| `ux_stock_movements_invoice_product` | `UNIQUE (reference_id, product_id) WHERE type = 'INVOICE_DEBIT'` | Uma baixa por produto por nota — defesa extra contra dupla baixa (RN-17) |
-| `ix_stock_movements_reference` | `(reference_id) WHERE reference_id IS NOT NULL` | Localizar movimentações de uma nota |
+| `ux_stock_movements_invoice_product` | `UNIQUE (reference_id, product_id)` | Uma baixa por produto por nota — defesa extra contra dupla baixa (RN-17). O MySQL não tem índice parcial, mas `ck_stock_movements_reference` só admite `reference_id` na baixa por nota, e o `UNIQUE` aceita vários `NULL`: o efeito é o do índice parcial do PostgreSQL |
+| `ix_stock_movements_reference` | `(reference_id)` | Localizar movimentações de uma nota |
 
 ### 4.4 `invoice_debits`
 
@@ -300,14 +306,15 @@ Registro (log da Saga) de cada **solicitação de baixa** processada pelo Estoqu
 
 | Coluna | Tipo | Null | Default | Descrição |
 |---|---|---|---|---|
-| `print_request_id` | `uuid` | não | — | Identificador da tentativa de impressão, gerado pelo Faturamento a cada `POST /print`; chave de idempotência de negócio |
-| `invoice_id` | `uuid` | não | — | `invoices.id` (lógico) |
-| `invoice_number` | `bigint` | não | — | Snapshot para diagnóstico |
-| `request_event_id` | `uuid` | não | — | `id` do evento `stock.debit-requested` que originou o processamento |
-| `outcome` | `varchar(20)` | não | — | `CONFIRMED` ou `REJECTED` |
-| `reason` | `varchar(30)` | sim | — | `INSUFFICIENT_STOCK`, `PRODUCT_INACTIVE`, `PRODUCT_NOT_FOUND` — obrigatório se `REJECTED` |
-| `details` | `jsonb` | sim | — | Itens afetados: `[{productId, productCode, requested, available}]` ou `[{productId, quantity, balanceAfter}]` |
-| `processed_at` | `timestamptz` | não | `now()` | |
+| `print_request_id` | `BINARY(16)` | não | — | Identificador da tentativa de impressão, gerado pelo Faturamento a cada `POST /print`; chave de idempotência de negócio |
+| `invoice_id` | `BINARY(16)` | não | — | `invoices.id` (lógico) |
+| `invoice_number` | `BIGINT` | não | — | Snapshot para diagnóstico |
+| `request_event_id` | `BINARY(16)` | não | — | `id` do evento `stock.debit-requested` que originou o processamento |
+| `outcome` | `VARCHAR(20)` | não | — | `CONFIRMED` ou `REJECTED` |
+| `reason` | `VARCHAR(30)` | sim | — | `INSUFFICIENT_STOCK`, `PRODUCT_INACTIVE`, `PRODUCT_NOT_FOUND` — obrigatório se `REJECTED` |
+| `details` | `JSON` | sim | — | Itens afetados: `[{productId, productCode, requested, available}]` ou `[{productId, quantity, balanceAfter}]` |
+| `processed_at` | `DATETIME(6)` | não | `CURRENT_TIMESTAMP(6)` | |
+| `confirmed_invoice_id` | `BINARY(16)`, gerada `STORED` | sim | `IF(outcome = 'CONFIRMED', invoice_id, NULL)` | Existe só para sustentar `ux_invoice_debits_confirmed`; a aplicação não a lê nem grava |
 
 **Constraints e índices**
 
@@ -317,7 +324,7 @@ Registro (log da Saga) de cada **solicitação de baixa** processada pelo Estoqu
 | `uk_invoice_debits_request_event` | UNIQUE | `(request_event_id)` |
 | `ck_invoice_debits_outcome` | CHECK | `outcome IN ('CONFIRMED','REJECTED')` |
 | `ck_invoice_debits_reason` | CHECK | `(outcome = 'REJECTED') = (reason IS NOT NULL)` |
-| `ux_invoice_debits_confirmed` | UNIQUE parcial | `(invoice_id) WHERE outcome = 'CONFIRMED'` — **no máximo uma baixa confirmada por nota** (RN-17); tentativas rejeitadas podem se repetir (nota volta a `OPEN`, é editada e reimpressa com novo `print_request_id`) |
+| `ux_invoice_debits_confirmed` | UNIQUE | `(confirmed_invoice_id)` — **no máximo uma baixa confirmada por nota** (RN-17); tentativas rejeitadas têm a coluna nula e podem se repetir (nota volta a `OPEN`, é editada e reimpressa com novo `print_request_id`). A coluna gerada substitui o índice parcial `(invoice_id) WHERE outcome = 'CONFIRMED'` do PostgreSQL (D-075) |
 | `ix_invoice_debits_invoice` | índice | `(invoice_id, processed_at DESC)` |
 
 **Fluxo no consumidor** (pseudocódigo):
@@ -564,7 +571,7 @@ Entidade filha do agregado **Invoice**, append-only (RF-INV-06).
 
 ## 6. Tabelas técnicas comuns
 
-Presentes com **DDL idêntico** nos dois bancos (cada serviço mantém as suas). O código que as manipula vive no módulo `common`.
+Presentes nos dois bancos com as mesmas colunas, constraints e semântica (cada serviço mantém as suas). As tabelas abaixo usam os tipos do PostgreSQL; no MySQL do Estoque, os tipos seguem o [§2.3](#23-tipos-padrão), e o DDL dos dois bancos está no [Apêndice A.3](#a3-tabelas-técnicas). O código que as manipula vive no módulo `common`, que tem uma versão por banco das consultas nativas que diferem ([§6.4](#64-diferenças-no-mysql)).
 
 ### 6.1 `outbox_events`
 
@@ -634,6 +641,19 @@ Idempotência HTTP (RN-16, requisitos §8.9).
 | Chave existe, `IN_FLIGHT` | `409 idempotency-key-in-flight` |
 | Execução falhou (5xx/exceção) | Linha removida — o cliente pode reenviar com a mesma chave |
 | Erro de negócio (4xx) | Armazenado como `COMPLETED` — reenvio devolve o mesmo 4xx |
+
+### 6.4 Diferenças no MySQL
+
+O `common` escolhe a versão de cada consulta pelo banco da conexão, na autoconfiguração e sem propriedade nova. As garantias são as mesmas nos dois bancos e são provadas pelos mesmos testes de integração, executados uma vez contra cada banco (D-074, D-077).
+
+| Operação | PostgreSQL | MySQL |
+|---|---|---|
+| Reserva da chave de idempotência | `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at <= now`: só reaproveita a chave expirada | `INSERT … AS new ON DUPLICATE KEY UPDATE`, com cada coluna `= IF(<expirou>, new.coluna, coluna)` e `expires_at` por último, porque o MySQL aplica as atribuições da esquerda para a direita. O retorno 1 (inseriu), 2 (reaproveitou) ou 0 (manteve) é convertido no 1 ou 0 que o restante do código espera |
+| Registro do evento processado | `INSERT … ON CONFLICT DO NOTHING` | `INSERT … ON DUPLICATE KEY UPDATE event_id = event_id`; `INSERT IGNORE` foi descartado porque rebaixaria outros erros a aviso |
+| Exclusões em lote (chaves expiradas, eventos processados, outbox publicada) | `DELETE … WHERE (…) IN (SELECT … LIMIT n)`, porque o PostgreSQL não aceita `DELETE … LIMIT` | `DELETE … WHERE … ORDER BY … LIMIT n` |
+| Lote do poller da outbox | `SELECT … FOR UPDATE SKIP LOCKED LIMIT n` | O mesmo SQL |
+| `ix_outbox_events_pending` | Parcial: `(created_at) WHERE published_at IS NULL AND failed_at IS NULL` | Composto: `(published_at, failed_at, created_at)` |
+| Linhas alteradas | Informadas pelo driver | Dependem de `useAffectedRows=true` na URL: sem o parâmetro, um evento repetido contaria como gravado. O `common` recusa a subida no MySQL sem ele (D-078) |
 
 ---
 
@@ -714,22 +734,25 @@ spring:
     validate-on-migrate: true
 ```
 
+No Estoque, o pool usa `spring.datasource.hikari.transaction-isolation: TRANSACTION_READ_COMMITTED`, e a URL traz `useAffectedRows=true&connectionTimeZone=UTC` (D-073). O perfil `demo` acrescenta `classpath:db/seed` às `locations`, e `spring.flyway.ignore-migration-patterns` (`*:future`, `repeatable:missing`) deixa um banco com o seed subir sem esse perfil (D-080).
+
 ---
 
 ## 10. Migrações Flyway
 
-Localização: `src/main/resources/db/migration` de cada serviço. Migrações versionadas (`V`) são imutáveis após merge em `main`; correções geram nova versão. Seed de demonstração é repetível (`R__`) e roda apenas com `spring.flyway.placeholders.seed=true` (perfil `demo`), usando `ON CONFLICT DO NOTHING` para ser idempotente.
+Localização: `src/main/resources/db/migration` de cada serviço. Migrações versionadas (`V`) são imutáveis após merge em `main`; correções geram nova versão. Seed de demonstração é repetível (`R__`), roda só no perfil `demo` e é idempotente. No Faturamento, ele fica em `db/migration` e só insere dados com `spring.flyway.placeholders.seed=true`, usando `ON CONFLICT DO NOTHING`. No Estoque, ele fica em `db/seed`, pasta que o Flyway só lê nesse perfil, e usa `ON DUPLICATE KEY UPDATE` (D-075, D-080).
 
 ### 10.1 `stock-service`
 
 | Versão | Arquivo | Conteúdo |
 |---|---|---|
-| V1 | `V1__extensions.sql` | `CREATE EXTENSION IF NOT EXISTS pg_trgm` |
-| V2 | `V2__create_products.sql` | Tabela, constraints, índices, `COMMENT ON` |
-| V3 | `V3__create_stock_movements.sql` | Tabela, constraints, índices |
-| V4 | `V4__create_invoice_debits.sql` | Tabela, constraints, índices |
-| V5 | `V5__create_technical_tables.sql` | `outbox_events`, `processed_events`, `idempotency_keys` |
-| R | `R__seed_demo.sql` | Dados de demonstração ([§13](#13-dados-de-demonstração-seed)) |
+| V1 | `V1__create_products.sql` | Tabela, constraints, índices e comentários |
+| V2 | `V2__create_stock_movements.sql` | Tabela, constraints, índices |
+| V3 | `V3__create_invoice_debits.sql` | Tabela, coluna gerada `confirmed_invoice_id`, constraints, índices |
+| V4 | `V4__create_technical_tables.sql` | `outbox_events`, `processed_events`, `idempotency_keys` |
+| R | `db/seed/R__seed_demo.sql` | Dados de demonstração ([§13](#13-dados-de-demonstração-seed)), lidos só no perfil `demo` |
+
+O histórico de migrações do Estoque recomeçou no MySQL, numerado de `V1` a `V4` porque a antiga `V1__extensions.sql` só criava a extensão `pg_trgm` (D-079). As migrações PostgreSQL `V1`–`V5` do Estoque estão na tag `v0.1.0`.
 
 ### 10.2 `billing-service`
 
@@ -776,7 +799,7 @@ O projeto é demonstrativo, mas o modelo é dimensionado para um cenário realis
 | Consulta | Tabela | Índice usado |
 |---|---|---|
 | Listar produtos ativos ordenados por código, paginado | `products` | `ix_products_active_code` |
-| Buscar produto por trecho de código/descrição | `products` | `ix_products_search_trgm` |
+| Buscar produto por trecho de código/descrição | `products` | Nenhum: varredura da tabela no MySQL ([§4.2](#42-products)) |
 | Lote de produtos por ids (Faturamento) | `products` | `pk_products` |
 | Histórico de um produto, mais recente primeiro | `stock_movements` | `ix_stock_movements_product_created` |
 | Verificar se solicitação de baixa já foi processada | `invoice_debits` | `pk_invoice_debits` |
@@ -784,15 +807,15 @@ O projeto é demonstrativo, mas o modelo é dimensionado para um cenário realis
 | Listar notas de um cliente | `invoices` | `ix_invoices_customer_created` |
 | Notas presas em `PROCESSING` há mais de N min | `invoices` | `ix_invoices_processing` (parcial) |
 | Carregar nota com itens e histórico | `invoices`, `invoice_items`, `invoice_status_history` | PK + FKs (`invoice_id`) |
-| Poller: próximos 100 eventos pendentes | `outbox_events` | `ix_outbox_events_pending` (parcial) |
+| Poller: próximos 100 eventos pendentes | `outbox_events` | `ix_outbox_events_pending` (parcial no PostgreSQL, composto no MySQL) |
 | Consumidor: evento já processado? | `processed_events` | PK |
 | Interceptor: chave idempotente existe? | `idempotency_keys` | PK |
 
 ### 11.3 Decisões de desempenho
 
-- Índices parciais (`WHERE published_at IS NULL`, `WHERE status = 'PROCESSING'`, `WHERE type = 'INVOICE_DEBIT'`) mantêm-se pequenos independentemente do histórico.
-- Trigram GIN em vez de `LIKE` sem índice para busca textual; custo de escrita aceitável para cadastros de baixa frequência.
-- `jsonb` (não `json`) para permitir indexação futura e comparação.
+- No PostgreSQL, índices parciais (`WHERE published_at IS NULL`, `WHERE status = 'PROCESSING'`) mantêm-se pequenos independentemente do histórico. O MySQL não tem índice parcial: no Estoque, a outbox usa um índice composto, a baixa confirmada única usa uma coluna gerada e a baixa única por nota e produto usa um `UNIQUE` que ignora `NULL` (D-075).
+- Trigram GIN para a busca textual de clientes no PostgreSQL; custo de escrita aceitável para cadastros de baixa frequência. A busca de produtos no MySQL fica sem índice, o que não pesa no volume de referência (D-075).
+- `jsonb` (não `json`) no PostgreSQL, para permitir indexação futura e comparação; `JSON` no MySQL, que valida o documento e o guarda em formato binário.
 - Batch inserts habilitados (itens, histórico, movimentações).
 - `FOR UPDATE SKIP LOCKED` no poller permite múltiplas instâncias do serviço sem duplicar publicação.
 
@@ -814,7 +837,7 @@ Jobs são idempotentes e registram métrica `cleanup_rows_deleted_total{table}`.
 
 ## 13. Dados de demonstração (seed)
 
-O perfil `demo`, ativo por padrão no Compose, habilita a carga de dados pela migração repetível `R__seed_demo.sql` de cada serviço de domínio. Os IDs fixos mantêm as referências entre os dois bancos e permitem que os roteiros identifiquem os registros em uma instância com o seed intacto.
+O perfil `demo`, ativo por padrão no Compose, habilita a carga de dados pela migração repetível `R__seed_demo.sql` de cada serviço de domínio. No Estoque, o script fica em `db/seed`, pasta que o Flyway só lê nesse perfil (D-075, D-080). Os IDs fixos mantêm as referências entre os dois bancos e permitem que os roteiros identifiquem os registros em uma instância com o seed intacto.
 
 ### 13.1 Produtos (`stock_db.products`)
 
@@ -900,7 +923,7 @@ Os cenários 1, 2, 3, 5 e 6 têm scripts Bash que verificam o comportamento pelo
 |---|---|---|
 | UUID v7 | Gerar ids ordenados por tempo (biblioteca `uuid-creator`) | Nenhum no schema; melhora localidade de B-tree |
 | Particionamento | `stock_movements` e `invoice_status_history` por mês (`created_at`) | `PARTITION BY RANGE`; PK precisa incluir a coluna de partição |
-| Debezium | Substituir poller por CDC no `outbox_events` | Mesma tabela; adicionar `WAL level = logical` |
+| Debezium | Substituir poller por CDC no `outbox_events` | Mesma tabela; `wal_level = logical` no PostgreSQL e binlog em formato `ROW` no MySQL |
 | Numeração sem lacunas | Tabela `invoice_counters` com lock pessimista | Substitui `invoice_number_seq` (ADR-012) |
 | Reserva de estoque | `stock_reservations` (reserva na criação, confirmação no fechamento) | Nova tabela + coluna `reserved` em `products` |
 | Multi-empresa | `tenant_id` em todos os agregados | Coluna + índices compostos + RLS |
@@ -911,89 +934,83 @@ Os cenários 1, 2, 3, 5 e 6 têm scripts Bash que verificam o comportamento pelo
 
 ## Apêndice A — DDL de referência
 
-DDL PostgreSQL 16 completo, na ordem das migrações. Serve de base para os arquivos Flyway (que podem incluir `COMMENT ON` adicionais).
+DDL completo, na ordem das migrações: MySQL 8.4 no `stock_db` (A.1, igual às migrações `V1`–`V3` do Estoque), PostgreSQL 16 no `billing_db` (A.2) e as tabelas técnicas nos dois bancos (A.3). Serve de base para os arquivos Flyway (os do PostgreSQL podem incluir `COMMENT ON` adicionais).
 
 ### A.1 `stock_db`
 
-```sql
--- V1__extensions.sql
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
+MySQL 8.4 LTS. Os comentários ficam na própria definição (`COMMENT`), e cada tabela declara o charset `utf8mb4` e a collation `utf8mb4_0900_as_cs` (D-073, D-075).
 
--- V2__create_products.sql
+```sql
+-- V1__create_products.sql
 CREATE TABLE products (
-    id           uuid           NOT NULL,
-    code         varchar(30)    NOT NULL,
-    description  varchar(200)   NOT NULL,
-    unit_price   numeric(15,2)  NOT NULL,
-    balance      integer        NOT NULL DEFAULT 0,
-    active       boolean        NOT NULL DEFAULT true,
-    version      bigint         NOT NULL DEFAULT 0,
-    created_by   varchar(100)   NOT NULL,
-    created_at   timestamptz    NOT NULL DEFAULT now(),
-    updated_by   varchar(100),
-    updated_at   timestamptz,
+    id           BINARY(16)     NOT NULL,
+    code         VARCHAR(30)    NOT NULL COMMENT 'Código de negócio, único, maiúsculas, imutável',
+    description  VARCHAR(200)   NOT NULL,
+    unit_price   DECIMAL(15,2)  NOT NULL,
+    balance      INT            NOT NULL DEFAULT 0 COMMENT 'Saldo atual; alterado somente via stock_movements',
+    active       BOOLEAN        NOT NULL DEFAULT TRUE,
+    version      BIGINT         NOT NULL DEFAULT 0 COMMENT 'Locking otimista (JPA @Version)',
+    created_by   VARCHAR(100)   NOT NULL,
+    created_at   DATETIME(6)    NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_by   VARCHAR(100),
+    updated_at   DATETIME(6),
     CONSTRAINT pk_products             PRIMARY KEY (id),
     CONSTRAINT uk_products_code        UNIQUE (code),
-    CONSTRAINT ck_products_code_format CHECK (code ~ '^[A-Z0-9][A-Z0-9._-]{0,29}$'),
+    CONSTRAINT ck_products_code_format CHECK (REGEXP_LIKE(code, '^[A-Z0-9][A-Z0-9._-]{0,29}$', 'c')),
     CONSTRAINT ck_products_unit_price  CHECK (unit_price >= 0),
-    CONSTRAINT ck_products_balance     CHECK (balance >= 0)
-);
-CREATE INDEX ix_products_active_code ON products (active, code);
-CREATE INDEX ix_products_search_trgm ON products USING gin (code gin_trgm_ops, description gin_trgm_ops);
+    CONSTRAINT ck_products_balance     CHECK (balance >= 0),
+    INDEX ix_products_active_code (active, code)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Produtos cadastrados no estoque (agregado Product)';
 
-COMMENT ON TABLE  products             IS 'Produtos cadastrados no estoque (agregado Product)';
-COMMENT ON COLUMN products.code        IS 'Código de negócio, único, maiúsculas, imutável';
-COMMENT ON COLUMN products.balance     IS 'Saldo atual; alterado somente via stock_movements';
-COMMENT ON COLUMN products.version     IS 'Locking otimista (JPA @Version)';
-
--- V3__create_stock_movements.sql
+-- V2__create_stock_movements.sql
 CREATE TABLE stock_movements (
-    id                uuid          NOT NULL,
-    product_id        uuid          NOT NULL,
-    type              varchar(20)   NOT NULL,
-    quantity          integer       NOT NULL,
-    balance_after     integer       NOT NULL,
-    reason            varchar(200),
-    reference_id      uuid,
-    reference_number  bigint,
-    created_by        varchar(100)  NOT NULL,
-    created_at        timestamptz   NOT NULL DEFAULT now(),
+    id                BINARY(16)    NOT NULL,
+    product_id        BINARY(16)    NOT NULL,
+    type              VARCHAR(20)   NOT NULL,
+    quantity          INT           NOT NULL,
+    balance_after     INT           NOT NULL,
+    reason            VARCHAR(200),
+    reference_id      BINARY(16),
+    reference_number  BIGINT,
+    created_by        VARCHAR(100)  NOT NULL,
+    created_at        DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     CONSTRAINT pk_stock_movements               PRIMARY KEY (id),
     CONSTRAINT fk_stock_movements_product       FOREIGN KEY (product_id) REFERENCES products (id),
     CONSTRAINT ck_stock_movements_type          CHECK (type IN ('INITIAL', 'INBOUND', 'OUTBOUND', 'INVOICE_DEBIT')),
     CONSTRAINT ck_stock_movements_quantity      CHECK ((type = 'INITIAL' AND quantity >= 0) OR (type <> 'INITIAL' AND quantity > 0)),
     CONSTRAINT ck_stock_movements_balance_after CHECK (balance_after >= 0),
     CONSTRAINT ck_stock_movements_reference     CHECK ((type = 'INVOICE_DEBIT') = (reference_id IS NOT NULL AND reference_number IS NOT NULL)),
-    CONSTRAINT ck_stock_movements_reason        CHECK (type IN ('INITIAL', 'INVOICE_DEBIT') OR reason IS NOT NULL)
-);
-CREATE INDEX ix_stock_movements_product_created ON stock_movements (product_id, created_at DESC);
-CREATE UNIQUE INDEX ux_stock_movements_invoice_product ON stock_movements (reference_id, product_id) WHERE type = 'INVOICE_DEBIT';
-CREATE INDEX ix_stock_movements_reference ON stock_movements (reference_id) WHERE reference_id IS NOT NULL;
+    CONSTRAINT ck_stock_movements_reason        CHECK (type IN ('INITIAL', 'INVOICE_DEBIT') OR reason IS NOT NULL),
+    INDEX ix_stock_movements_product_created (product_id, created_at DESC),
+    UNIQUE INDEX ux_stock_movements_invoice_product (reference_id, product_id),
+    INDEX ix_stock_movements_reference (reference_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Histórico imutável (append-only) de alterações de saldo';
 
-COMMENT ON TABLE stock_movements IS 'Histórico imutável (append-only) de alterações de saldo';
-
--- V4__create_invoice_debits.sql
+-- V3__create_invoice_debits.sql
 CREATE TABLE invoice_debits (
-    print_request_id  uuid          NOT NULL,
-    invoice_id        uuid          NOT NULL,
-    invoice_number    bigint        NOT NULL,
-    request_event_id  uuid          NOT NULL,
-    outcome           varchar(20)   NOT NULL,
-    reason            varchar(30),
-    details           jsonb,
-    processed_at      timestamptz   NOT NULL DEFAULT now(),
+    print_request_id      BINARY(16)    NOT NULL,
+    invoice_id            BINARY(16)    NOT NULL,
+    invoice_number        BIGINT        NOT NULL,
+    request_event_id      BINARY(16)    NOT NULL,
+    outcome               VARCHAR(20)   NOT NULL,
+    reason                VARCHAR(30),
+    details               JSON,
+    processed_at          DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    confirmed_invoice_id  BINARY(16)    GENERATED ALWAYS AS (IF(outcome = 'CONFIRMED', invoice_id, NULL)) STORED
+        COMMENT 'invoice_id das baixas CONFIRMED; sustenta ux_invoice_debits_confirmed',
     CONSTRAINT pk_invoice_debits               PRIMARY KEY (print_request_id),
     CONSTRAINT uk_invoice_debits_request_event UNIQUE (request_event_id),
     CONSTRAINT ck_invoice_debits_outcome       CHECK (outcome IN ('CONFIRMED', 'REJECTED')),
     CONSTRAINT ck_invoice_debits_reason        CHECK ((outcome = 'REJECTED') = (reason IS NOT NULL)),
-    CONSTRAINT ck_invoice_debits_reason_values CHECK (reason IS NULL OR reason IN ('INSUFFICIENT_STOCK', 'PRODUCT_INACTIVE', 'PRODUCT_NOT_FOUND'))
-);
-CREATE UNIQUE INDEX ux_invoice_debits_confirmed ON invoice_debits (invoice_id) WHERE outcome = 'CONFIRMED';
-CREATE INDEX ix_invoice_debits_invoice ON invoice_debits (invoice_id, processed_at DESC);
+    CONSTRAINT ck_invoice_debits_reason_values CHECK (reason IS NULL OR reason IN ('INSUFFICIENT_STOCK', 'PRODUCT_INACTIVE', 'PRODUCT_NOT_FOUND')),
+    UNIQUE INDEX ux_invoice_debits_confirmed (confirmed_invoice_id),
+    INDEX ix_invoice_debits_invoice (invoice_id, processed_at DESC)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Log da Saga: resultado de cada solicitação de baixa por nota fiscal';
 
-COMMENT ON TABLE invoice_debits IS 'Log da Saga: resultado de cada solicitação de baixa por nota fiscal';
-
--- V5__create_technical_tables.sql  (ver A.3)
+-- V4__create_technical_tables.sql  (ver A.3)
 ```
 
 ### A.2 `billing_db`
@@ -1115,7 +1132,11 @@ COMMENT ON TABLE invoice_status_history IS 'Linha do tempo de transições de st
 -- V6__create_technical_tables.sql  (ver A.3)
 ```
 
-### A.3 Tabelas técnicas (idênticas nos dois bancos)
+### A.3 Tabelas técnicas
+
+Mesmas colunas, constraints e semântica nos dois bancos; as diferenças estão no [§6.4](#64-diferenças-no-mysql).
+
+PostgreSQL (`V6__create_technical_tables.sql` do Faturamento):
 
 ```sql
 CREATE TABLE outbox_events (
@@ -1171,45 +1192,99 @@ CREATE INDEX ix_idempotency_keys_expires ON idempotency_keys (expires_at);
 COMMENT ON TABLE idempotency_keys IS 'Idempotência HTTP: respostas armazenadas por Idempotency-Key e usuário (TTL 24 h)';
 ```
 
+MySQL (`V4__create_technical_tables.sql` do Estoque, igual ao DDL de teste `common/src/test/resources/db/technical_tables_mysql.sql`):
+
+```sql
+CREATE TABLE outbox_events (
+    id              BINARY(16)    NOT NULL,
+    aggregate_type  VARCHAR(50)   NOT NULL,
+    aggregate_id    BINARY(16)    NOT NULL,
+    event_type      VARCHAR(100)  NOT NULL,
+    topic           VARCHAR(100)  NOT NULL,
+    partition_key   VARCHAR(100)  NOT NULL,
+    payload         JSON          NOT NULL,
+    headers         JSON          NOT NULL DEFAULT (JSON_OBJECT()),
+    attempts        INT           NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    created_at      DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    published_at    DATETIME(6),
+    failed_at       DATETIME(6),
+    CONSTRAINT pk_outbox_events PRIMARY KEY (id),
+    CONSTRAINT ck_outbox_events_terminal CHECK (published_at IS NULL OR failed_at IS NULL),
+    INDEX ix_outbox_events_pending   (published_at, failed_at, created_at),
+    INDEX ix_outbox_events_aggregate (aggregate_type, aggregate_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Outbox transacional: eventos a publicar no Kafka (published_at IS NULL AND failed_at IS NULL = pendente; failed_at = abandonado após falhas definitivas)';
+
+CREATE TABLE processed_events (
+    event_id        BINARY(16)    NOT NULL,
+    consumer_group  VARCHAR(100)  NOT NULL,
+    event_type      VARCHAR(100)  NOT NULL,
+    processed_at    DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    CONSTRAINT pk_processed_events PRIMARY KEY (event_id, consumer_group),
+    INDEX ix_processed_events_processed_at (processed_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Deduplicação de eventos consumidos (idempotência de mensageria)';
+
+CREATE TABLE idempotency_keys (
+    idempotency_key   BINARY(16)    NOT NULL,
+    user_id           VARCHAR(100)  NOT NULL,
+    route             VARCHAR(200)  NOT NULL,
+    request_hash      VARCHAR(64)   NOT NULL,
+    state             VARCHAR(20)   NOT NULL,
+    response_status   INT,
+    response_body     JSON,
+    response_headers  JSON,
+    created_at        DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    expires_at        DATETIME(6)   NOT NULL,
+    CONSTRAINT pk_idempotency_keys           PRIMARY KEY (idempotency_key, user_id),
+    CONSTRAINT ck_idempotency_keys_state     CHECK (state IN ('IN_FLIGHT', 'COMPLETED')),
+    CONSTRAINT ck_idempotency_keys_completed CHECK (state <> 'COMPLETED' OR response_status IS NOT NULL),
+    INDEX ix_idempotency_keys_expires (expires_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_as_cs
+  COMMENT = 'Idempotência HTTP: respostas armazenadas por Idempotency-Key e usuário (TTL 24 h)';
+```
+
 ### A.4 Seed de demonstração — trecho ilustrativo (`stock_db`)
 
 ```sql
--- R__seed_demo.sql (executa apenas com placeholder seed=true)
+-- db/seed/R__seed_demo.sql (lido só no perfil demo; ON DUPLICATE KEY UPDATE torna a reexecução inócua)
 INSERT INTO products (id, code, description, unit_price, balance, active, created_by) VALUES
-  ('a0000000-0000-4000-8000-000000000001', 'PAR-M6-20',   'Parafuso sextavado M6 x 20 mm',        0.35,  500, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000002', 'POR-M6',      'Porca sextavada M6',                   0.20,  480, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000003', 'ARR-M6',      'Arruela lisa M6',                      0.10, 1000, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000004', 'CHV-FEN-6',   'Chave de fenda 6 mm',                 12.90,   25, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000005', 'CHV-PHI-2',   'Chave Phillips nº 2',                 13.50,   18, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000006', 'MAR-500',     'Martelo unha 500 g',                  45.00,   10, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000007', 'TRE-5M',      'Trena 5 m',                           22.00,    1, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000008', 'FUR-IMP-650', 'Furadeira de impacto 650 W',         289.90,    3, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000009', 'BRO-ACO-8',   'Broca aço rápido 8 mm',                8.75,    0, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000010', 'FIT-ISO-19',  'Fita isolante 19 mm x 10 m',           4.50,   60, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000011', 'LIX-120',     'Lixa d''água grão 120',                1.80,  200, true,  'seed'),
-  ('a0000000-0000-4000-8000-000000000012', 'SER-MAN-22',  'Serrote manual 22" (descontinuado)',  35.00,    4, false, 'seed')
-ON CONFLICT (id) DO NOTHING;
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000001'), 'PAR-M6-20',   'Parafuso sextavado M6 x 20 mm',          0.35,  500, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000002'), 'POR-M6',      'Porca sextavada M6',                     0.20,  480, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000003'), 'ARR-M6',      'Arruela lisa M6',                       0.10, 1000, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000004'), 'CHV-FEN-6',   'Chave de fenda 6 mm',                   12.90,   25, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000005'), 'CHV-PHI-2',   'Chave Phillips nº 2',                   13.50,   18, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000006'), 'MAR-500',     'Martelo unha 500 g',                    45.00,   10, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000007'), 'TRE-5M',      'Trena 5 m',                             22.00,    1, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000008'), 'FUR-IMP-650', 'Furadeira de impacto 650 W',           289.90,    3, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000009'), 'BRO-ACO-8',   'Broca aço rápido 8 mm',                 8.75,    0, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000010'), 'FIT-ISO-19',  'Fita isolante 19 mm x 10 m',             4.50,   60, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000011'), 'LIX-120',     'Lixa d''água grão 120',                  1.80,  200, TRUE,  'seed'),
+    (UUID_TO_BIN('a0000000-0000-4000-8000-000000000012'), 'SER-MAN-22',  'Serrote manual 22" (descontinuado)',    35.00,    4, FALSE, 'seed')
+ON DUPLICATE KEY UPDATE id = id;
 
 -- Movimentações INITIAL (uma por produto; #1 e #2 com saldo anterior à baixa da NF 1).
 -- Ids fixos (f…01–f…12) para que reexecuções do seed sejam idempotentes.
 INSERT INTO stock_movements (id, product_id, type, quantity, balance_after, created_by, created_at) VALUES
-  ('f0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'INITIAL', 600, 600, 'seed', now() - interval '30 days'),
-  ('f0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000002', 'INITIAL', 580, 580, 'seed', now() - interval '30 days')
-  -- … f…03 a f…12: demais produtos com quantity = balance atual
-ON CONFLICT (id) DO NOTHING;
+    (UUID_TO_BIN('f0000000-0000-4000-8000-000000000001'), UUID_TO_BIN('a0000000-0000-4000-8000-000000000001'), 'INITIAL',  600,  600, 'seed', NOW(6) - INTERVAL 30 DAY),
+    (UUID_TO_BIN('f0000000-0000-4000-8000-000000000002'), UUID_TO_BIN('a0000000-0000-4000-8000-000000000002'), 'INITIAL',  580,  580, 'seed', NOW(6) - INTERVAL 30 DAY)
+    -- … f…03 a f…12: demais produtos com quantity = balance atual
+ON DUPLICATE KEY UPDATE id = id;
 
 -- Baixa da NF 1 (ids f…13 e f…14)
 INSERT INTO stock_movements (id, product_id, type, quantity, balance_after, reference_id, reference_number, created_by, created_at) VALUES
-  ('f0000000-0000-4000-8000-000000000013', 'a0000000-0000-4000-8000-000000000001', 'INVOICE_DEBIT', 100, 500, 'b0000000-0000-4000-8000-000000000001', 1, 'admin', now() - interval '7 days'),
-  ('f0000000-0000-4000-8000-000000000014', 'a0000000-0000-4000-8000-000000000002', 'INVOICE_DEBIT', 100, 480, 'b0000000-0000-4000-8000-000000000001', 1, 'admin', now() - interval '7 days')
-ON CONFLICT (id) DO NOTHING;
+    (UUID_TO_BIN('f0000000-0000-4000-8000-000000000013'), UUID_TO_BIN('a0000000-0000-4000-8000-000000000001'), 'INVOICE_DEBIT', 100, 500, UUID_TO_BIN('b0000000-0000-4000-8000-000000000001'), 1, 'admin', NOW(6) - INTERVAL 7 DAY),
+    (UUID_TO_BIN('f0000000-0000-4000-8000-000000000014'), UUID_TO_BIN('a0000000-0000-4000-8000-000000000002'), 'INVOICE_DEBIT', 100, 480, UUID_TO_BIN('b0000000-0000-4000-8000-000000000001'), 1, 'admin', NOW(6) - INTERVAL 7 DAY)
+ON DUPLICATE KEY UPDATE id = id;
 
 INSERT INTO invoice_debits (print_request_id, invoice_id, invoice_number, request_event_id, outcome, details, processed_at) VALUES
-  ('d0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000001', 1, 'e0000000-0000-4000-8000-000000000001', 'CONFIRMED',
-   '[{"productId":"a0000000-0000-4000-8000-000000000001","quantity":100,"balanceAfter":500},
-     {"productId":"a0000000-0000-4000-8000-000000000002","quantity":100,"balanceAfter":480}]'::jsonb,
-   now() - interval '7 days')
-ON CONFLICT DO NOTHING;
+    (UUID_TO_BIN('d0000000-0000-4000-8000-000000000001'), UUID_TO_BIN('b0000000-0000-4000-8000-000000000001'), 1,
+     UUID_TO_BIN('e0000000-0000-4000-8000-000000000001'), 'CONFIRMED',
+     '[{"productId":"a0000000-0000-4000-8000-000000000001","quantity":100,"balanceAfter":500},
+       {"productId":"a0000000-0000-4000-8000-000000000002","quantity":100,"balanceAfter":480}]',
+     NOW(6) - INTERVAL 7 DAY)
+ON DUPLICATE KEY UPDATE print_request_id = print_request_id;
 ```
 
 O seed de `billing_db` segue o mesmo padrão (clientes `c…01–05`, notas `b…01–05`, itens e histórico com ids fixos). Os `INSERT` do Faturamento usam `ON CONFLICT (id) DO NOTHING` para permitir a reexecução da migração `R__`. O seed verifica conflitos nos números reservados de 1 a 5 e avança `invoice_number_seq` até 5 se necessário, conforme §13.5 (D-057).

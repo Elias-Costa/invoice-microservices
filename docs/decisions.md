@@ -122,6 +122,10 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-084](#d-084--violação-de-unicidade-no-mysql-na-rede-de-segurança-da-d-011) | 2026-12-12 | Violação de unicidade no MySQL na rede de segurança da D-011 | aceita | ADR-014 |
 | [D-085](#d-085--reconhecimento-da-violação-de-unicidade-nos-dois-bancos) | 2026-12-12 | Reconhecimento da violação de unicidade nos dois bancos | aceita | ADR-014 |
 | [D-086](#d-086--teste-de-integração-da-rede-de-segurança-de-integridade) | 2026-12-12 | Teste de integração da rede de segurança de integridade | aceita | — |
+| [D-087](#d-087--tag-v020-para-o-mysql-no-estoque) | 2026-12-12 | Tag `v0.2.0` para o MySQL no Estoque | aceita | — |
+| [D-088](#d-088--senha-de-root-do-mysql) | 2026-12-12 | Senha de root do MySQL | aceita | ADR-004 |
+| [D-089](#d-089--estoque-em-mysql-no-modelo-de-dados) | 2026-12-12 | Estoque em MySQL no modelo de dados | aceita | — |
+| [D-090](#d-090--comentário-do-script-de-init-do-postgresql) | 2026-12-12 | Comentário do script de init do PostgreSQL | aceita | — |
 
 ---
 
@@ -1337,5 +1341,61 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Consequências**: + o cenário da D-084 fica provado no banco, sem mudar o `TestDatabase` nem o DDL de referência das tabelas técnicas. − a suíte de integração do `common` ganha um contexto Spring com contêiner em cada execução, e uma tabela que existe só no teste.
 - **Y-statement**: no contexto do teste da rede de segurança de integridade nos dois bancos, diante de tabelas técnicas sem `UNIQUE` secundário, decidimos criar uma tabela própria do teste por um script comum aos dois bancos para reproduzir o código repetido da D-084, aceitando mais um contexto Spring na suíte de integração.
 - **Documentos afetados**: plano local de implementação (F4-02A).
+- **ADR**: —
+- **Substitui**: —
+
+### D-087 — Tag `v0.2.0` para o MySQL no Estoque
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a F4-03 fecha a mudança do Estoque para o MySQL (D-072) e precisava definir a tag da entrega. A `v0.1.0` marca a F1, com os dois serviços no PostgreSQL. O plano local de implementação reservava a `v0.2.0` para o fechamento da F2, que a D-029 deixou como evolução possível. Os documentos versionados chamam de "v0.1.0" a pilha em execução, que agora inclui o MySQL.
+- **Opções consideradas**: 1) `v0.2.0`, versão minor: a mudança é de infraestrutura, e a API, as telas e os fluxos continuam iguais. 2) `v0.1.1`, que preserva a reserva da F2, mas é uma versão patch, e trocar o banco de um serviço não é correção. 3) nenhuma tag nova: a `main` avança sem marco, e a `v0.1.0` passa a divergir dela.
+- **Decisão**: (1). As frases que descrevem a pilha em execução passam a citar a `v0.2.0`, e as que descrevem o escopo da F1 mantêm a `v0.1.0`. O `requisitos.md` §11 ganha uma nota sobre a `v0.2.0`. No plano local, a F2-15 passa a reservar a `v0.3.0`. O humano cria a tag depois do commit da F4-03.
+- **Consequências**: + quem baixa a `v0.1.0` encontra os dois serviços no PostgreSQL, e quem baixa a `v0.2.0` encontra o Estoque no MySQL; cada frase dos documentos diz a que versão se refere. − os documentos passam a citar duas versões, e a numeração reservada para a F2 muda no plano local.
+- **Y-statement**: no contexto do fechamento do MySQL no Estoque, diante de uma tag `v0.1.0` que descreve outra pilha, decidimos marcar a entrega como `v0.2.0` para que cada versão publicada corresponda aos seus bancos, aceitando renumerar a reserva da F2.
+- **Documentos afetados**: `requisitos.md` (cabeçalho, §1.2, §2, §8.2 e §11) · `modelo-de-dados.md` §1.2 · `README.md` · plano local de implementação (F4-03 e F2-15).
+- **ADR**: —
+- **Substitui**: —
+
+### D-088 — Senha de root do MySQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a imagem `mysql:8.4` só inicializa com uma destas variáveis: `MYSQL_ROOT_PASSWORD`, `MYSQL_ALLOW_EMPTY_PASSWORD` ou `MYSQL_RANDOM_ROOT_PASSWORD`. A D-073 define o usuário da aplicação pelas variáveis da imagem, e a D-082 fixa os nomes `MYSQL_STOCK_USER` e `MYSQL_STOCK_PASSWORD`. Nenhuma das duas trata da conta `root`.
+- **Opções consideradas**: 1) `MYSQL_ROOT_PASSWORD`, com o valor de desenvolvimento `root` no `.env.example` e o mesmo default no `docker-compose.yml`, como o `POSTGRES_PASSWORD` da D-021. 2) `MYSQL_RANDOM_ROOT_PASSWORD=yes`: a imagem gera a senha e a imprime no log da primeira subida, sem variável nova, mas administrar o banco exige ler o log.
+- **Decisão**: (1). A conta `root` serve só à administração. A aplicação e as migrações usam o usuário `stock_user`, sem privilégios de administrador (D-073).
+- **Consequências**: + o banco pode ser administrado pelo host em `127.0.0.1:3307`, como os bancos PostgreSQL; + a stack continua subindo sem `.env`. − a senha de `root` é um valor fixo de desenvolvimento, aceitável porque a porta só é publicada em loopback (D-018).
+- **Y-statement**: no contexto do contêiner `mysql-stock`, diante de uma imagem que exige definir a conta `root`, decidimos usar `MYSQL_ROOT_PASSWORD` com valor de desenvolvimento e default no Compose para seguir o padrão da D-021, aceitando uma senha fixa publicada só em loopback.
+- **Documentos afetados**: `docker-compose.yml` · `.env.example` · `docs/adr/0004-banco-por-servico.md`.
+- **ADR**: ADR-004
+- **Substitui**: —
+
+### D-089 — Estoque em MySQL no modelo de dados
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o `modelo-de-dados.md` é a fonte da verdade das migrações e descreve o `stock_db` em PostgreSQL: tipos, padrões, índices parciais e trigrama, migrações `V1`–`V5`, seed e Apêndice A. Depois da F4-02, o Estoque roda só no MySQL (D-075 e D-079). As D-074, D-075, D-079 e D-080 deixaram para a F4-03 a atualização do documento, sem definir o formato.
+- **Opções consideradas**: 1) descrever o MySQL no lugar do PostgreSQL em todas as seções do Estoque, nas tabelas técnicas e no Apêndice A, deixando o DDL PostgreSQL do Estoque no histórico do Git. 2) manter o texto PostgreSQL, marcado como válido até a `v0.1.0`, e acrescentar uma seção e um apêndice com o DDL MySQL e as diferenças. Essa opção mostra os dois bancos lado a lado, mas deixa o §4 em desacordo com o código.
+- **Decisão**: (1). Mudam: o §1 (SGBD e escopo), o §2.3 (tipos MySQL ao lado dos PostgreSQL), o §4 (tipos, padrões e índices do `stock_db`), o §6 (diferenças das tabelas técnicas no MySQL, D-074), o §10.1 (`V1`–`V4` e pasta `db/seed`, D-079 e D-080), o §11 (busca sem índice), o §13 (seed só no perfil `demo`) e os Apêndices A.1, A.3 e A.4.
+- **Consequências**: + o documento descreve o que roda e continua sendo a referência das migrações dos dois serviços. − o DDL PostgreSQL do Estoque só pode ser consultado na tag `v0.1.0` ou no histórico do Git.
+- **Y-statement**: no contexto da fonte da verdade das migrações, diante do Estoque que passou a rodar só no MySQL, decidimos reescrever as seções do `stock_db` para o MySQL para que o documento continue correspondendo ao código, aceitando deixar o DDL PostgreSQL do Estoque no histórico.
+- **Documentos afetados**: `modelo-de-dados.md`.
+- **ADR**: —
+- **Substitui**: —
+
+### D-090 — Comentário do script de init do PostgreSQL
+
+- **Data**: 2026-12-12
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o comentário de `infra/postgres/init-db.sh` diz que o script serve aos dois contêineres (`postgres-stock` e `postgres-billing`). Depois da F4-03, só o `postgres-billing` o usa. O arquivo está fora da Entrega da F4-03.
+- **Opções consideradas**: 1) ajustar só o comentário na F4-03, sem mudar o script. 2) manter a Entrega exata e deixar o comentário desatualizado.
+- **Decisão**: (1).
+- **Consequências**: + nenhum arquivo do repositório cita o contêiner removido. − a F4-03 altera um arquivo além dos listados na Entrega.
+- **Y-statement**: no contexto da remoção do `postgres-stock`, diante de um comentário que o cita, decidimos corrigi-lo na mesma tarefa para manter a infra coerente, aceitando ampliar a Entrega em um comentário.
+- **Documentos afetados**: `infra/postgres/init-db.sh` · plano local de implementação (F4-03).
 - **ADR**: —
 - **Substitui**: —

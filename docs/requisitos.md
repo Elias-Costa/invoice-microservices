@@ -6,8 +6,8 @@
 | Versão do documento | 1.0 |
 | Data | 2026-09-12 |
 | Status | Aprovado para desenvolvimento |
-| Escopo da entrega | F1 (`v0.1.0`), com F2 e F3 como evoluções possíveis (D-029) |
-| Stack da v0.1.0 | Java 21 · Spring Boot 4 · Spring Cloud Gateway · Apache Kafka · PostgreSQL · Angular 22 · Angular Material · Nginx · Docker Compose |
+| Escopo da entrega | F1 (`v0.1.0`) e Estoque em MySQL (`v0.2.0`), com F2 e F3 como evoluções possíveis (D-029, D-072, D-087) |
+| Stack da v0.2.0 | Java 21 · Spring Boot 4 · Spring Cloud Gateway · Apache Kafka · MySQL (Estoque) · PostgreSQL (Faturamento) · Angular 22 · Angular Material · Nginx · Docker Compose |
 
 ---
 
@@ -38,7 +38,7 @@ Este documento especifica os requisitos funcionais, não funcionais, regras de n
 
 ### 1.2 Escopo do produto
 
-Sistema web para cadastro de produtos com controle de estoque, cadastro de clientes e emissão de notas fiscais. Na `v0.1.0`, a ação **Imprimir** inicia o fechamento assíncrono da nota e a baixa de estoque. O Docker Compose sobe o Estoque, o Faturamento, o Gateway, o frontend Angular, os bancos PostgreSQL e o Kafka. A F2 descreve possíveis evoluções como autenticação com Keycloak e geração de PDF. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
+Sistema web para cadastro de produtos com controle de estoque, cadastro de clientes e emissão de notas fiscais. Na `v0.1.0`, a ação **Imprimir** inicia o fechamento assíncrono da nota e a baixa de estoque. Na `v0.2.0`, o Docker Compose sobe o Estoque, o Faturamento, o Gateway, o frontend Angular, o MySQL do Estoque, o PostgreSQL do Faturamento e o Kafka. A F2 descreve possíveis evoluções como autenticação com Keycloak e geração de PDF. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
 
 O sistema **não** integra com SEFAZ nem gera documentos fiscais eletrônicos reais (NF-e/DANFE). "Nota fiscal" aqui é um documento interno simplificado.
 
@@ -80,7 +80,7 @@ Idioma: documentação em português (pt-BR); código, identificadores, nomes de
 
 ## 2. Visão geral do produto
 
-Os diagramas C4 e os perfis desta seção descrevem a arquitetura prevista com autenticação e observabilidade da F2. O README apresenta os componentes executáveis na v0.1.0. [Arquitetura da v0.1.0](../README.md#arquitetura)
+Os diagramas C4 e os perfis desta seção descrevem a arquitetura prevista com autenticação e observabilidade da F2. O README apresenta os componentes executáveis na v0.2.0. [Arquitetura da v0.2.0](../README.md#arquitetura)
 
 ### 2.1 Objetivos
 
@@ -123,7 +123,7 @@ flowchart TB
         billing[billing-service<br/>Faturamento]
     end
     subgraph data["Dados e mensageria"]
-        pgs[(PostgreSQL<br/>stock_db)]
+        mys[(MySQL<br/>stock_db)]
         pgb[(PostgreSQL<br/>billing_db)]
         kafka[[Apache Kafka]]
     end
@@ -143,7 +143,7 @@ flowchart TB
     kafka -- "stock.debit-requested" --> stock
     stock -- "stock.debit-confirmed<br/>stock.debit-rejected" --> kafka
     kafka -- "confirmed / rejected" --> billing
-    stock --> pgs
+    stock --> mys
     billing --> pgb
     stock & billing & gw -- "métricas / traces" --> prom & zip
     prom --> graf
@@ -169,7 +169,7 @@ flowchart TB
 
 - C1. Backend em Java 21+ com Spring Boot 4.x; frontend em Angular 20+.
 - C2. Sem Lombok; DTOs como `record`; mapeamento com MapStruct.
-- C3. Um banco PostgreSQL por serviço; nenhum serviço acessa o banco do outro.
+- C3. Um banco por serviço — MySQL no Estoque, PostgreSQL no Faturamento; nenhum serviço acessa o banco do outro (D-072, ADR-004).
 - C4. Comunicação síncrona apenas para consultas; toda mudança de estado entre serviços é via eventos Kafka.
 - C5. Código e commits em inglês; documentação em português.
 
@@ -600,7 +600,7 @@ Cenário: produto `P` com `balance = 1`; notas `N1` e `N2`, ambas com item `{P: 
 5. Consumidor B faz retry (até 3×, backoff 100 ms → 400 ms): recarrega `P` (`balance = 0`) → saldo insuficiente → `stock.debit-rejected`.
 6. Resultado: exatamente uma nota `CLOSED`, a outra `OPEN` com motivo; `balance = 0`; uma única movimentação `INVOICE_DEBIT`.
 
-Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre PostgreSQL real (Testcontainers).
+Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre MySQL real, o banco do Estoque (Testcontainers).
 
 ### 6.7 Idempotência
 
@@ -616,7 +616,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 
 | ID | Requisito |
 |---|---|
-| RNF-ARC-01 | Dois microsserviços de domínio independentes (`stock-service`, `billing-service`), cada um com seu próprio banco PostgreSQL, deploy e ciclo de vida. |
+| RNF-ARC-01 | Dois microsserviços de domínio independentes (`stock-service`, `billing-service`), cada um com seu próprio banco (MySQL no Estoque, PostgreSQL no Faturamento — ADR-004), deploy e ciclo de vida. |
 | RNF-ARC-02 | Nenhum serviço acessa diretamente o banco de outro; integração apenas via REST (consultas) e Kafka (eventos). |
 | RNF-ARC-03 | Cada serviço segue arquitetura hexagonal; o pacote `domain` não depende de Spring, JPA ou Kafka (verificado por ArchUnit). |
 | RNF-ARC-04 | Ponto único de entrada via `api-gateway` (roteamento, CORS, validação de JWT, correlação). |
@@ -715,7 +715,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | Linguagem backend | Java 21 (LTS) | Virtual threads, records, pattern matching; amplamente exigido no mercado |
 | Framework | Spring Boot 4.x (Spring Framework 7, Jakarta EE 11), Spring Web MVC, Spring Data JPA, Spring Security, Spring Kafka, Spring Cloud Gateway | Padrão de mercado; ecossistema completo |
 | Resiliência | Resilience4j (spring-boot starter) | Circuit breaker, retry, time limiter, métricas prontas |
-| Persistência | PostgreSQL 16, Hibernate 7, Flyway | Confiabilidade, sequences, constraints; migrações versionadas |
+| Persistência | MySQL 8.4 LTS (Estoque), PostgreSQL 16 (Faturamento), Hibernate 7, Flyway | Banco por serviço com persistência poliglota (ADR-004); sequences no Faturamento; constraints; migrações versionadas |
 | Mensageria | Apache Kafka (KRaft, sem ZooKeeper) | Log durável, replay, particionamento por chave; muito valorizado em vagas |
 | Identidade (F2) | Keycloak 26 | OIDC/OAuth2 completo, realm exportável, client credentials |
 | Mapeamento | MapStruct | Mapeamento explícito gerado em compile-time |
@@ -725,7 +725,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | Observabilidade | Micrometer e exposição de métricas pelo Actuator na F1. Tracing com Brave, stack Prometheus/Grafana/Zipkin e Logstash Logback Encoder previstos na F2 | Métricas de serviço e evolução para tracing distribuído |
 | Documentação de API (F2) | springdoc-openapi, AsyncAPI | Geração automática e contrato de eventos |
 | Build | Maven 3.9 multi-módulo (wrapper) | Mais reconhecido em vagas Java |
-| Testes backend | JUnit Jupiter, Mockito, AssertJ, Spring Boot Test, Testcontainers (PostgreSQL e Kafka), ArchUnit e JaCoCo. Spring Cloud Contract previsto na F2 | Cobertura em múltiplos níveis |
+| Testes backend | JUnit Jupiter, Mockito, AssertJ, Spring Boot Test, Testcontainers (MySQL, PostgreSQL e Kafka), ArchUnit e JaCoCo. Spring Cloud Contract previsto na F2 | Cobertura em múltiplos níveis |
 | Frontend | Angular 22 (standalone, signals, control flow), TypeScript strict, RxJS 7 | Angular moderno |
 | UI | Angular Material 22, Angular CDK | Componentes acessíveis e reconhecíveis |
 | Autenticação frontend (F2) | keycloak-angular + keycloak-js | Integração com PKCE, guards e interceptor |
@@ -735,13 +735,13 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 
 ### 8.2 Componentes e responsabilidades
 
-| Componente da v0.1.0 | Responsabilidade | Porta no host |
+| Componente da v0.2.0 | Responsabilidade | Porta no host |
 |---|---|---|
 | `frontend` | SPA Angular servida por Nginx com proxy de `/api` para o Gateway | 4200 |
 | `api-gateway` | Roteamento de `/api/stock/**` e `/api/billing/**`, CORS e correlação por `X-Trace-Id` (D-059) | 8080 |
 | `stock-service` | Produtos, movimentações e baixa por nota | 8081 |
 | `billing-service` | Clientes, notas e Saga de fechamento | 8082 |
-| `postgres-stock` / `postgres-billing` | Bancos isolados | 5433 / 5434 |
+| `mysql-stock` / `postgres-billing` | Bancos isolados: MySQL 8.4 do Estoque e PostgreSQL 16 do Faturamento | 3307 / 5434 |
 | `kafka` | Broker KRaft, com tópicos criados pelo `KafkaAdmin` dos serviços | 9092 |
 | `kafka-ui` (perfil `tools`) | Inspeção de tópicos e mensagens | 8090 |
 
@@ -763,7 +763,7 @@ invoice-microservices/
 │   └── billing-service/
 ├── frontend/                   # Angular workspace
 ├── infra/
-│   ├── postgres/init-db.sh     # role de aplicação + banco, por container (D-021)
+│   ├── postgres/init-db.sh     # role de aplicação + banco do Faturamento (D-021)
 │   ├── kafka/healthcheck.sh    # probe ApiVersions — imagem nativa sem CLI (D-019)
 │   ├── keycloak/realm-invoice.json
 │   ├── grafana/{provisioning,dashboards}/
@@ -815,40 +815,40 @@ Regras (ArchUnit): `domain` não importa `org.springframework`, `jakarta.persist
 
 O modelo completo (dicionário de dados, constraints, índices, DDL, migrações Flyway, seed e mapeamento domínio ↔ JPA) está em [docs/modelo-de-dados.md](modelo-de-dados.md). Resumo:
 
-**stock_db**
+**stock_db** (MySQL 8.4; UUIDs em `BINARY(16)`)
 
 ```mermaid
 erDiagram
     products ||--o{ stock_movements : "gera"
     products {
-        uuid id PK
+        binary id PK "UUID"
         varchar code UK "maiusculas, unico, imutavel"
         varchar description
-        numeric unit_price "15,2"
-        integer balance "CHECK >= 0"
+        decimal unit_price "15,2"
+        int balance "CHECK >= 0"
         boolean active
         bigint version "optimistic lock"
     }
     stock_movements {
-        uuid id PK
-        uuid product_id FK
+        binary id PK "UUID"
+        binary product_id FK "UUID"
         varchar type "INITIAL|INBOUND|OUTBOUND|INVOICE_DEBIT"
-        integer quantity
-        integer balance_after
+        int quantity
+        int balance_after
         varchar reason
-        uuid reference_id "invoiceId quando INVOICE_DEBIT"
+        binary reference_id "invoiceId quando INVOICE_DEBIT"
         bigint reference_number "snapshot do numero da nota"
     }
     invoice_debits {
-        uuid print_request_id PK "chave de idempotencia da Saga"
-        uuid invoice_id
+        binary print_request_id PK "chave de idempotencia da Saga"
+        binary invoice_id "UUID"
         varchar outcome "CONFIRMED|REJECTED"
         varchar reason
-        jsonb details
+        json details
     }
 ```
 
-Índices relevantes: `products(code)` único; GIN trigram em `products(code, description)` para busca; `stock_movements(product_id, created_at desc)`; único parcial `stock_movements(reference_id, product_id) WHERE type = 'INVOICE_DEBIT'`; único parcial `invoice_debits(invoice_id) WHERE outcome = 'CONFIRMED'`.
+Índices relevantes: `products(code)` único; `stock_movements(product_id, created_at desc)`; único `stock_movements(reference_id, product_id)`, que só se aplica à baixa por nota porque as demais movimentações têm `reference_id` nulo; único na coluna gerada `invoice_debits(confirmed_invoice_id)`, preenchida só nas baixas `CONFIRMED`. A busca de produtos por código e descrição não tem índice no MySQL ([D-075](decisions.md#d-075--schema-do-estoque-no-mysql)).
 
 **billing_db**
 
@@ -1100,10 +1100,10 @@ resilience4j:
 
 ### 8.13 Ambiente de execução
 
-- O Compose sobe os serviços da F1 e publica as portas de [§8.2](#82-componentes-e-responsabilidades) em `127.0.0.1`. O frontend usa a rede `edge`. Os serviços de domínio, bancos e Kafka usam a rede `internal`. O Gateway participa das duas redes. Os serviços acessam a infraestrutura em `postgres-stock:5432`, `postgres-billing:5432` e `kafka:9092` (D-018, D-037, D-056, D-058 e D-066).
-- O perfil Spring `docker` configura os hosts internos. O perfil `demo` habilita a carga de dados pela migração repetível `R__seed_demo.sql`. O Compose ativa `docker,demo` por padrão nos serviços de domínio.
+- O Compose sobe os serviços da F1 e publica as portas de [§8.2](#82-componentes-e-responsabilidades) em `127.0.0.1`. O frontend usa a rede `edge`. Os serviços de domínio, bancos e Kafka usam a rede `internal`. O Gateway participa das duas redes. Os serviços acessam a infraestrutura em `mysql-stock:3306`, `postgres-billing:5432` e `kafka:9092` (D-018, D-037, D-056, D-058, D-066 e D-073).
+- O perfil Spring `docker` configura os hosts internos. O perfil `demo` habilita a carga de dados pela migração repetível `R__seed_demo.sql` de cada serviço: no Estoque, o Flyway só lê a pasta `db/seed` nesse perfil; no Faturamento, o perfil ativa o placeholder do seed (D-075, D-080). O Compose ativa `docker,demo` por padrão nos serviços de domínio.
 - Seed: 12 produtos (saldos variados, incluindo `balance = 1`, `balance = 0` e um inativo), 5 clientes, 5 notas (`OPEN` ×3, `CLOSED`, `CANCELED`) — detalhado em [modelo-de-dados.md §13](modelo-de-dados.md#13-dados-de-demonstração-seed).
-- `.env.example` documenta `POSTGRES_*` e `SPRING_PROFILES_ACTIVE`, com os mesmos valores padrão do Compose.
+- `.env.example` documenta `MYSQL_*`, `POSTGRES_*` e `SPRING_PROFILES_ACTIVE`, com os mesmos valores padrão do Compose (D-021, D-082, D-088).
 
 ---
 
@@ -1186,7 +1186,7 @@ flowchart LR
 | Unitário (domínio) | Entidades e regras: `Product.debit`, `Invoice` transições, cálculo de totais, validador CPF/CNPJ | JUnit Jupiter, AssertJ | 100 % das regras RN cobertas |
 | Unitário (aplicação) | Use cases com ports mockados; idempotência; mapeamento de erros | JUnit Jupiter, Mockito | Cada use case com caminho feliz + cada exceção |
 | Arquitetura | Regras de dependência hexagonal | ArchUnit | Falha o build se violado |
-| Integração (persistência) | Repositórios, constraints, migrações Flyway, optimistic lock | `@DataJpaTest` + Testcontainers PostgreSQL | Todas as constraints exercitadas |
+| Integração (persistência) | Repositórios, constraints, migrações Flyway, optimistic lock | `@DataJpaTest` + Testcontainers MySQL (Estoque) e PostgreSQL (Faturamento); os testes de integração do `common` rodam nos dois bancos (D-077) | Todas as constraints exercitadas |
 | Integração (API) | Controllers com segurança (JWT mockado via `spring-security-test`), ProblemDetail, Idempotency-Key | `@SpringBootTest` + `MockMvc` | Cada endpoint × cada status |
 | Integração (mensageria) | Outbox → Kafka → consumidor; dedupe; DLT | Testcontainers Kafka, `@EmbeddedKafka` evitado | Saga ponta a ponta dentro do serviço |
 | Concorrência | Dois debits simultâneos em `balance = 1` | Threads + `CountDownLatch` + Testcontainers | Exatamente um sucesso |
@@ -1208,6 +1208,8 @@ flowchart LR
 | **F3 — Qualidade e entrega** | Evolução possível | GitHub Actions, publicação de imagens no GHCR, Playwright E2E, reconciliação, refinamentos de UX, GIFs de divulgação e revisão geral | CI verde em `main` e release publicada |
 
 A entrega de portfólio encerra na F1, identificada pela tag `v0.1.0`. As descrições das fases F2 e F3 registram possibilidades de evolução. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
+
+Como exceção, a `v0.2.0` leva o Estoque para o MySQL 8.4 e mantém o Faturamento no PostgreSQL 16. A API, as telas e os fluxos são os da `v0.1.0`. [MySQL no Estoque (D-072)](decisions.md#d-072--mysql-no-estoque) · [Tag da entrega (D-087)](decisions.md#d-087--tag-v020-para-o-mysql-no-estoque)
 
 Os prints do README exigidos por [RNF-DOC-01](#79-documentação-rnf-doc) foram entregues na F1, junto com os requisitos de execução que mitigam o R2 do [§13](#13-riscos-e-mitigações); na F3 permanecem apenas os GIFs de divulgação. [Decisão (D-068)](decisions.md#d-068--prints-e-requisitos-de-execução-no-readme)
 
@@ -1256,7 +1258,7 @@ Um requisito é considerado concluído quando:
 | ADR-001 | Versões da plataforma | Java 21, Spring Boot 4.1, Spring Cloud 2025.1, Angular 20+, PostgreSQL 16, Kafka (KRaft), Keycloak 26 — fixadas no bootstrap |
 | ADR-002 | Monorepo com Maven multi-módulo | Um repositório, módulos `common`, `api-gateway`, `stock-service`, `billing-service` |
 | ADR-003 | Arquitetura hexagonal por serviço | Domínio isolado; ArchUnit garante fronteiras |
-| ADR-004 | Banco por serviço (PostgreSQL) | Isolamento real; sem acesso cruzado |
+| ADR-004 | Banco por serviço (MySQL no Estoque, PostgreSQL no Faturamento) | Isolamento real; sem acesso cruzado; `common` testado nos dois bancos |
 | ADR-005 | Comunicação híbrida: REST para consultas, Kafka para mudanças de estado | Saga coreografada com Outbox |
 | ADR-006 | Apache Kafka como broker | Escolhido sobre RabbitMQ por durabilidade/replay e relevância de mercado |
 | ADR-007 | Outbox com poller (sem Debezium) | Simplicidade operacional; Debezium registrado como evolução |

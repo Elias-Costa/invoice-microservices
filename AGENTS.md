@@ -1,6 +1,6 @@
 # invoice-microservices — instruções para agentes de código
 
-Sistema de emissão de notas fiscais em microsserviços: Java 21 + Spring Boot 4 (`stock-service`, `billing-service`, `api-gateway`), Apache Kafka, PostgreSQL (um banco por serviço), Angular 22 com Angular Material, Docker Compose. Projeto de portfólio. A entrega é a `v0.1.0`, correspondente à F1: demonstração local sem autenticação. Keycloak, PDF e observabilidade são evoluções possíveis da F2 e não existem no repositório ([plano de entrega](docs/requisitos.md#11-plano-de-entrega)).
+Sistema de emissão de notas fiscais em microsserviços: Java 21 + Spring Boot 4 (`stock-service`, `billing-service`, `api-gateway`), Apache Kafka, MySQL 8.4 no Estoque e PostgreSQL 16 no Faturamento (um banco por serviço), Angular 22 com Angular Material, Docker Compose. Projeto de portfólio. A entrega é a `v0.2.0`: a F1 (`v0.1.0`, demonstração local sem autenticação) com o Estoque em MySQL ([D-072](docs/decisions.md#d-072--mysql-no-estoque)). Keycloak, PDF e observabilidade são evoluções possíveis da F2 e não existem no repositório ([plano de entrega](docs/requisitos.md#11-plano-de-entrega)).
 
 ## Papéis e fonte da verdade
 
@@ -28,7 +28,7 @@ npm test -- --watch=false                          # Vitest
 npm run build
 
 # Infra local — executar na raiz
-docker compose up --build -d --wait                # stack completa (infra: postgres-stock 5433, postgres-billing 5434, kafka 9092 — só em 127.0.0.1)
+docker compose up --build -d --wait                # stack completa (infra: mysql-stock 3307, postgres-billing 5434, kafka 9092 — só em 127.0.0.1)
 docker compose --profile tools up -d kafka-ui      # + Kafka UI em http://localhost:8090
 docker compose ps --all                            # serviços persistentes `healthy`; `kafka-init` sai com código 0
 docker compose logs -f stock-service
@@ -63,7 +63,7 @@ O Claude Code carrega as regras por área automaticamente. Antes de editar, o Co
 
 ## Testes
 
-- Testes de integração usam **Testcontainers** (PostgreSQL, Kafka) — nunca H2, nunca `@EmbeddedKafka`, nunca `ddl-auto=create`.
+- Testes de integração usam **Testcontainers** (MySQL no Estoque, PostgreSQL no Faturamento, os dois no `common`, e Kafka) — nunca H2, nunca `@EmbeddedKafka`, nunca `ddl-auto=create`.
 - Cada critério de aceite (`CA`) de um RF implementado tem teste correspondente.
 - Nunca marque teste como `@Disabled`/`skip`, afrouxe assert ou capture exceção para "fazer passar". Se um teste está errado, diga por quê e pergunte.
 
