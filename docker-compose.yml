@@ -5,7 +5,7 @@
 #   docker compose down                     # NUNCA use -v sem confirmar: apaga os bancos
 #
 # Variáveis: .env.example lista todas; os defaults abaixo são os mesmos valores, então a stack
-# sobe sem `.env`. Portas de bancos e Kafka são publicadas apenas em 127.0.0.1 (D-018).
+# sobe sem `.env`. Portas de bancos, Kafka e Redis são publicadas apenas em 127.0.0.1 (D-018).
 # Keycloak e observabilidade ficam previstos na Fase 2.
 
 name: invoice-microservices
@@ -113,6 +113,20 @@ services:
       retries: 12
       start_period: 10s
 
+  # Contagem do limite de taxa do Gateway (D-091, D-096). Sem volume: perder a contagem não causa
+  # dano. O Gateway não espera por ele para subir e atende sem limite se ele cair (D-094, D-100).
+  redis:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    networks: [internal]
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   stock-service:
     build:
       context: ./backend
@@ -205,7 +219,7 @@ services:
 
 networks:
   # `edge`: Gateway, frontend e Keycloak (F2-01).
-  # `internal`: serviços de domínio, bancos e Kafka (§8.13).
+  # `internal`: serviços de domínio, bancos, Kafka e Redis (§8.13).
   edge:
   internal:
 
