@@ -3,10 +3,13 @@ package dev.eliascosta.invoice.common.outbox;
 import dev.eliascosta.invoice.common.event.EventEnvelope;
 import dev.eliascosta.invoice.common.event.EventEnvelopeCodec;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -33,6 +36,7 @@ public class OutboxWriter {
   private final EventEnvelopeCodec codec;
   private final JsonMapper mapper;
   private final Clock clock;
+  private final AtomicReference<Instant> lastCreatedAt = new AtomicReference<>(Instant.MIN);
 
   public OutboxWriter(
       OutboxEventRepository repository, EventEnvelopeCodec codec, JsonMapper mapper, Clock clock) {
@@ -90,8 +94,20 @@ public class OutboxWriter {
             partitionKey,
             codec.toJson(envelope),
             mapper.writeValueAsString(headers),
-            clock.instant());
+            nextCreatedAt());
     repository.save(row);
     log.debug("Outbox event {} ({}) queued for topic {}", envelope.id(), envelope.type(), topic);
+  }
+
+  /**
+   * Creation time that never repeats nor goes back within this writer (D-103). The publisher sends
+   * pending events in {@code created_at} order, and a tie would fall back to the random id. The
+   * clock alone does not prevent ties: on Windows it advances in steps of a millisecond or more.
+   * Microseconds are the precision of the column on both databases.
+   */
+  private Instant nextCreatedAt() {
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    return lastCreatedAt.updateAndGet(
+        last -> now.isAfter(last) ? now : last.plus(1, ChronoUnit.MICROS));
   }
 }
