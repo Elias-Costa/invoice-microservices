@@ -74,6 +74,13 @@ export const errorInterceptor: HttpInterceptorFn = (request, next) => {
             .subscribe(() => document.defaultView?.location.reload());
           break;
         }
+        case 429:
+          snackbar.open(
+            'Muitas requisições em pouco tempo. Aguarde um instante e tente novamente.',
+            'Fechar',
+            { duration: SNACKBAR_DURATION },
+          );
+          break;
         case 503: {
           const retryAllowed = canRetry(request);
           const notice = snackbar.openFromComponent(UnavailableNoticeComponent, {

@@ -105,6 +105,24 @@ describe('errorInterceptor', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('asks the user to wait after a 429 without repeating the request', () => {
+    const onError = vi.fn();
+    http.get(url).subscribe({ error: onError });
+    requests
+      .expectOne(url)
+      .flush(
+        { type: 'urn:problem-type:rate-limit-exceeded', status: 429 },
+        { status: 429, statusText: 'Too Many Requests', headers: problemHeaders },
+      );
+    expect(snackbar.open).toHaveBeenCalledExactlyOnceWith(
+      'Muitas requisições em pouco tempo. Aguarde um instante e tente novamente.',
+      'Fechar',
+      expect.any(Object),
+    );
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ status: 429 }));
+    requests.expectNone(url);
+  });
+
   it('navigates to the forbidden page after a 403', () => {
     http.get(url).subscribe({ error: () => undefined });
     requests.expectOne(url).flush(null, { status: 403, statusText: 'Forbidden' });
