@@ -6,10 +6,18 @@ import com.jayway.jsonpath.JsonPath;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -182,6 +190,39 @@ class RateLimitIT {
     }
   }
 
+  /**
+   * The first connection is opened synchronously, one request at a time. Without the overall limit
+   * of D-102, requests queue behind it and block the threads that serve HTTP.
+   */
+  @Test
+  void keepsServingConcurrentRequestsFastWhenRedisNeverAnswersTheFirstConnection()
+      throws IOException {
+    int concurrent = 4 * BURST;
+    // The backlog completes the TCP handshakes, and nothing ever reads the connections.
+    try (var silentRedis = new ServerSocket(0, 10 * concurrent, InetAddress.getLoopbackAddress());
+        var context = startGateway("127.0.0.1", silentRedis.getLocalPort());
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+      var request =
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + portOf(context) + PRODUCTS))
+              .build();
+
+      var responses =
+          Stream.generate(() -> http.sendAsync(request, HttpResponse.BodyHandlers.discarding()))
+              .limit(concurrent)
+              .toList();
+
+      assertThat(CompletableFuture.allOf(responses.toArray(CompletableFuture[]::new)))
+          .succeedsWithin(Duration.ofSeconds(3));
+      assertThat(responses)
+          .extracting(CompletableFuture::join)
+          .allSatisfy(
+              response -> {
+                assertThat(response.statusCode()).isEqualTo(200);
+                assertThat(response.headers().firstValue(REMAINING)).contains("-1");
+              });
+    }
+  }
+
   private static void exhaust(WebTestClient gateway, String path, String client) {
     firstRejection(() -> get(gateway, path, client));
   }
@@ -233,11 +274,15 @@ class RateLimitIT {
   }
 
   private static ConfigurableApplicationContext startGateway(GenericContainer<?> redis) {
+    return startGateway(redis.getHost(), redis.getMappedPort(REDIS_PORT));
+  }
+
+  private static ConfigurableApplicationContext startGateway(String redisHost, int redisPort) {
     return new SpringApplicationBuilder(GatewayApplication.class)
         .run(
             "--server.port=0",
-            "--spring.data.redis.host=" + redis.getHost(),
-            "--spring.data.redis.port=" + redis.getMappedPort(REDIS_PORT),
+            "--spring.data.redis.host=" + redisHost,
+            "--spring.data.redis.port=" + redisPort,
             "--invoice.stock.base-url=" + servicesUrl(),
             "--invoice.billing.base-url=" + servicesUrl(),
             "--" + REPLENISH_RATE_SETTING,
