@@ -6,8 +6,8 @@
 | Versão do documento | 1.0 |
 | Data | 2026-09-12 |
 | Status | Aprovado para desenvolvimento |
-| Escopo da entrega | F1 (`v0.1.0`) e Estoque em MySQL (`v0.2.0`), com F2 e F3 como evoluções possíveis (D-029, D-072, D-087) |
-| Stack da v0.2.0 | Java 21 · Spring Boot 4 · Spring Cloud Gateway · Apache Kafka · MySQL (Estoque) · PostgreSQL (Faturamento) · Angular 22 · Angular Material · Nginx · Docker Compose |
+| Escopo da entrega | F1 (`v0.1.0`), Estoque em MySQL (`v0.2.0`) e limite de taxa com Redis (`v0.3.0`), com F2 e F3 como evoluções possíveis (D-029, D-072, D-087, D-091, D-097) |
+| Stack da v0.3.0 | Java 21 · Spring Boot 4 · Spring Cloud Gateway · Redis · Apache Kafka · MySQL (Estoque) · PostgreSQL (Faturamento) · Angular 22 · Angular Material · Nginx · Docker Compose |
 
 ---
 
@@ -38,7 +38,7 @@ Este documento especifica os requisitos funcionais, não funcionais, regras de n
 
 ### 1.2 Escopo do produto
 
-Sistema web para cadastro de produtos com controle de estoque, cadastro de clientes e emissão de notas fiscais. Na `v0.1.0`, a ação **Imprimir** inicia o fechamento assíncrono da nota e a baixa de estoque. Na `v0.2.0`, o Docker Compose sobe o Estoque, o Faturamento, o Gateway, o frontend Angular, o MySQL do Estoque, o PostgreSQL do Faturamento e o Kafka. A F2 descreve possíveis evoluções como autenticação com Keycloak e geração de PDF. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
+Sistema web para cadastro de produtos com controle de estoque, cadastro de clientes e emissão de notas fiscais. Na `v0.1.0`, a ação **Imprimir** inicia o fechamento assíncrono da nota e a baixa de estoque. Na `v0.3.0`, o Docker Compose sobe o Estoque, o Faturamento, o Gateway, o frontend Angular, o MySQL do Estoque, o PostgreSQL do Faturamento, o Kafka e o Redis do limite de taxa. A F2 descreve possíveis evoluções como autenticação com Keycloak e geração de PDF. [Decisão de escopo (D-029)](decisions.md#d-029--encerramento-da-implementação-na-f1)
 
 O sistema **não** integra com SEFAZ nem gera documentos fiscais eletrônicos reais (NF-e/DANFE). "Nota fiscal" aqui é um documento interno simplificado.
 
@@ -80,7 +80,7 @@ Idioma: documentação em português (pt-BR); código, identificadores, nomes de
 
 ## 2. Visão geral do produto
 
-Os diagramas C4 e os perfis desta seção descrevem a arquitetura prevista com autenticação e observabilidade da F2. O README apresenta os componentes executáveis na v0.2.0. [Arquitetura da v0.2.0](../README.md#arquitetura)
+Os diagramas C4 e os perfis desta seção descrevem a arquitetura prevista com autenticação e observabilidade da F2. O README apresenta os componentes executáveis na v0.3.0. [Arquitetura da v0.3.0](../README.md#arquitetura)
 
 ### 2.1 Objetivos
 
@@ -117,6 +117,7 @@ flowchart TB
     subgraph edge["Borda"]
         gw[api-gateway<br/>Spring Cloud Gateway]
         kc[Keycloak]
+        redis[(Redis<br/>limite de taxa)]
     end
     subgraph services["Serviços de domínio"]
         stock[stock-service<br/>Estoque]
@@ -136,6 +137,7 @@ flowchart TB
     user --> spa
     spa -- "OIDC / PKCE" --> kc
     spa -- "HTTPS + Bearer JWT" --> gw
+    gw -- "contagem por cliente" --> redis
     gw -- "/api/stock/**" --> stock
     gw -- "/api/billing/**" --> billing
     billing -- "REST (client credentials)<br/>validar produtos" --> stock
@@ -395,7 +397,7 @@ Cada requisito traz prioridade (MoSCoW), fase de entrega e critérios de aceite 
 | RF-RES-03 | Circuit breaker nas chamadas síncronas ao Estoque | Must | F1 |
 | RF-RES-04 | Página de status do sistema | Should | F2 |
 
-**RF-RES-01 — Feedback de erros.** O interceptor HTTP global converte `ProblemDetail` em mensagens ao usuário. Erros `400/422` aparecem no formulário ou campo, `401` gera um snackbar na F1, `403` abre a página "Sem permissão", `404` é informado na página ou em snackbar, e `409` oferece "Recarregar". Em `503`, "Tentar novamente" é oferecido para leituras, POSTs marcados como idempotentes e outras escritas explicitamente autorizadas pela tela. A repetição preserva a chave de idempotência. Um erro de rede aciona o banner "Sem conexão com o servidor". O redirecionamento para login pertence à F2. [Feedback e repetição de requisições (D-061)](decisions.md#d-061--feedback-e-repetição-de-requisições-no-frontend)
+**RF-RES-01 — Feedback de erros.** O interceptor HTTP global converte `ProblemDetail` em mensagens ao usuário. Erros `400/422` aparecem no formulário ou campo, `401` gera um snackbar na F1, `403` abre a página "Sem permissão", `404` é informado na página ou em snackbar, e `409` oferece "Recarregar". Em `429`, um snackbar pede para aguardar, sem repetir a requisição (D-101). Em `503`, "Tentar novamente" é oferecido para leituras, POSTs marcados como idempotentes e outras escritas explicitamente autorizadas pela tela. A repetição preserva a chave de idempotência. Um erro de rede aciona o banner "Sem conexão com o servidor". O redirecionamento para login pertence à F2. [Feedback e repetição de requisições (D-061)](decisions.md#d-061--feedback-e-repetição-de-requisições-no-frontend)
 - CA1: Toda mensagem exibida ao usuário é legível (sem stack trace ou JSON bruto).
 - CA2 (F2): Cada erro exibido inclui o `traceId` (discreto, copiável) para correlação com logs e Zipkin. A F1 já disponibiliza o identificador nas respostas da API pelo Gateway (D-059).
 
@@ -738,14 +740,15 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 
 ### 8.2 Componentes e responsabilidades
 
-| Componente da v0.2.0 | Responsabilidade | Porta no host |
+| Componente da v0.3.0 | Responsabilidade | Porta no host |
 |---|---|---|
 | `frontend` | SPA Angular servida por Nginx com proxy de `/api` para o Gateway | 4200 |
-| `api-gateway` | Roteamento de `/api/stock/**` e `/api/billing/**`, CORS e correlação por `X-Trace-Id` (D-059) | 8080 |
+| `api-gateway` | Roteamento de `/api/stock/**` e `/api/billing/**`, CORS, correlação por `X-Trace-Id` (D-059) e limite de taxa (D-091) | 8080 |
 | `stock-service` | Produtos, movimentações e baixa por nota | 8081 |
 | `billing-service` | Clientes, notas e Saga de fechamento | 8082 |
 | `mysql-stock` / `postgres-billing` | Bancos isolados: MySQL 8.4 do Estoque e PostgreSQL 16 do Faturamento | 3307 / 5434 |
 | `kafka` | Broker KRaft, com tópicos criados pelo `KafkaAdmin` dos serviços | 9092 |
+| `redis` | Contagem do limite de taxa do Gateway, sem volume | 6380 |
 | `kafka-ui` (perfil `tools`) | Inspeção de tópicos e mensagens | 8090 |
 
 Keycloak (`8180`) e o perfil `observability` com Prometheus (`9090`), Grafana (`3000`) e Zipkin (`9411`) fazem parte da proposta da F2. [Plano de entrega](#11-plano-de-entrega)
@@ -1113,7 +1116,8 @@ resilience4j:
 
 ### 8.13 Ambiente de execução
 
-- O Compose sobe os serviços da F1 e publica as portas de [§8.2](#82-componentes-e-responsabilidades) em `127.0.0.1`. O frontend usa a rede `edge`. Os serviços de domínio, bancos e Kafka usam a rede `internal`. O Gateway participa das duas redes. Os serviços acessam a infraestrutura em `mysql-stock:3306`, `postgres-billing:5432` e `kafka:9092` (D-018, D-037, D-056, D-058, D-066 e D-073).
+- O Compose sobe os serviços da F1 e publica as portas de [§8.2](#82-componentes-e-responsabilidades) em `127.0.0.1`. O frontend usa a rede `edge`. Os serviços de domínio, bancos, Kafka e Redis usam a rede `internal`. O Gateway participa das duas redes. Os serviços acessam a infraestrutura em `mysql-stock:3306`, `postgres-billing:5432`, `kafka:9092` e `redis:6379` (D-018, D-037, D-056, D-058, D-066, D-073 e D-096).
+- O Gateway não espera o Redis para subir (D-100). O Redis não tem volume: recriar o contêiner zera as contagens.
 - O perfil Spring `docker` configura os hosts internos. O perfil `demo` habilita a carga de dados pela migração repetível `R__seed_demo.sql` de cada serviço: no Estoque, o Flyway só lê a pasta `db/seed` nesse perfil; no Faturamento, o perfil ativa o placeholder do seed (D-075, D-080). O Compose ativa `docker,demo` por padrão nos serviços de domínio.
 - Seed: 12 produtos (saldos variados, incluindo `balance = 1`, `balance = 0` e um inativo), 5 clientes, 5 notas (`OPEN` ×3, `CLOSED`, `CANCELED`) — detalhado em [modelo-de-dados.md §13](modelo-de-dados.md#13-dados-de-demonstração-seed).
 - `.env.example` documenta `MYSQL_*`, `POSTGRES_*` e `SPRING_PROFILES_ACTIVE`, com os mesmos valores padrão do Compose (D-021, D-082, D-088).
@@ -1224,6 +1228,8 @@ A entrega de portfólio encerra na F1, identificada pela tag `v0.1.0`. As descri
 
 Como exceção, a `v0.2.0` leva o Estoque para o MySQL 8.4 e mantém o Faturamento no PostgreSQL 16. A API, as telas e os fluxos são os da `v0.1.0`. [MySQL no Estoque (D-072)](decisions.md#d-072--mysql-no-estoque) · [Tag da entrega (D-087)](decisions.md#d-087--tag-v020-para-o-mysql-no-estoque)
 
+Como segunda exceção, a `v0.3.0` acrescenta o limite de taxa com Redis no Gateway. As telas e os fluxos são os da `v0.2.0`; a API ganha a resposta `429` e os cabeçalhos `X-RateLimit-*`. [Limite de taxa (D-091)](decisions.md#d-091--limite-de-taxa-com-redis-no-gateway) · [Tag da entrega (D-097)](decisions.md#d-097--tag-v030-para-o-limite-de-taxa)
+
 Os prints do README exigidos por [RNF-DOC-01](#79-documentação-rnf-doc) foram entregues na F1, junto com os requisitos de execução que mitigam o R2 do [§13](#13-riscos-e-mitigações); na F3 permanecem apenas os GIFs de divulgação. [Decisão (D-068)](decisions.md#d-068--prints-e-requisitos-de-execução-no-readme)
 
 ### Checklist de conclusão da F1
@@ -1288,3 +1294,4 @@ Um requisito é considerado concluído quando:
 | ADR-018 | PDF gerado sob demanda com OpenPDF | Sem armazenamento de arquivos |
 | ADR-019 | Observabilidade: Micrometer + Prometheus + Grafana + Zipkin | Perfil Compose opcional |
 | ADR-020 | Testes: Testcontainers + Spring Cloud Contract + Playwright | Sem `@EmbeddedKafka`/H2 — sempre infraestrutura real |
+| ADR-021 | Limite de taxa com Redis no Gateway | Contagem compartilhada entre instâncias; sem o Redis, a API atende sem limite |

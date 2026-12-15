@@ -135,6 +135,10 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-097](#d-097--tag-v030-para-o-limite-de-taxa) | 2026-12-15 | Tag `v0.3.0` para o limite de taxa | aceita | — |
 | [D-098](#d-098--cabeçalhos-do-limite-de-taxa) | 2026-12-15 | Cabeçalhos do limite de taxa | aceita | ADR-021 |
 | [D-099](#d-099--teste-de-rotas-do-gateway-sem-redis) | 2026-12-15 | Teste de rotas do Gateway sem Redis | aceita | — |
+| [D-100](#d-100--subida-do-gateway-sem-esperar-o-redis) | 2026-12-15 | Subida do Gateway sem esperar o Redis | aceita | — |
+| [D-101](#d-101--trechos-do-requisitosmd-alinhados-à-v030) | 2026-12-15 | Trechos do `requisitos.md` alinhados à `v0.3.0` | aceita | — |
+| [D-102](#d-102--limite-da-espera-pela-conexão-com-o-redis) | 2026-12-15 | Limite da espera pela conexão com o Redis | aceita | ADR-021 |
+| [D-103](#d-103--ordem-de-criação-dos-eventos-na-outbox) | 2026-12-15 | Ordem de criação dos eventos na outbox | aceita | — |
 
 ---
 
@@ -1532,5 +1536,61 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Consequências**: + o teste também prova que o Gateway sobe e encaminha requisições sem Redis. − cada requisição do teste pode esperar até cerca de 200 ms e registra um erro no log.
 - **Y-statement**: no contexto de um teste de rotas sem Docker, diante de um filtro que consulta o Redis, decidimos usar uma porta sem servidor para testar a configuração de produção, aceitando erros esperados no log do teste.
 - **Documentos afetados**: plano local de implementação (F5-01).
+- **ADR**: —
+- **Substitui**: —
+
+### D-100 — Subida do Gateway sem esperar o Redis
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a F5-02 inclui o Redis no Compose. O RNF-RES-06 pede `depends_on` com `service_healthy` para ordenar a subida, e o RNF-RES-05 pede que os serviços iniciem com a infraestrutura temporariamente indisponível. A D-094 define que o Gateway atende sem limite quando o Redis está fora do ar.
+- **Opções consideradas**: 1) não declarar o Redis no `depends_on` do `api-gateway`: um Redis parado não impede a API de subir. 2) esperar o Redis ficar `healthy`: o limite vale desde a primeira requisição, mas um Redis com problema impede a subida do Gateway e do frontend.
+- **Decisão**: (1). O serviço `redis` tem healthcheck, e o `docker compose up --wait` espera por ele como pelos outros.
+- **Consequências**: + a regra da D-094 vale também na subida. − nos primeiros instantes, o Gateway pode atender sem limite.
+- **Y-statement**: no contexto da ordem de subida da stack, diante de um Redis de que o Gateway não depende para atender, decidimos não declarar a espera no Compose para que uma falha dele não impeça a API de subir, aceitando uma janela curta sem limite.
+- **Documentos afetados**: `docker-compose.yml` e `requisitos.md` §8.13 (F5-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-101 — Trechos do `requisitos.md` alinhados à `v0.3.0`
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a Entrega da F5-02 cita o §8.2, o §8.13, o §11 e o §14 do `requisitos.md`, e a D-097 acrescenta o cabeçalho. Outros quatro trechos ficariam em desacordo com o código: o RF-RES-01, que não prevê o `429`; o diagrama do §2.3, sem o Redis; e o §1.2 e o §2, que descrevem a `v0.2.0`.
+- **Opções consideradas**: 1) ampliar a Entrega com os quatro trechos. 2) manter a Entrega exata e corrigir o documento em outra tarefa.
+- **Decisão**: (1). Em `429`, a interface mostra um snackbar que pede para aguardar, sem repetir a requisição sozinha.
+- **Consequências**: + o documento continua descrevendo o que roda. − a F5-02 altera mais trechos do que a Entrega original.
+- **Y-statement**: no contexto do fechamento da Fase 5, diante de trechos que a Entrega não listava, decidimos atualizá-los na mesma tarefa para manter o `requisitos.md` coerente com o código, aceitando uma tarefa um pouco maior.
+- **Documentos afetados**: `requisitos.md` §1.2, §2, §2.3 e §3.7 · plano local de implementação (F5-02).
+- **ADR**: —
+- **Substitui**: —
+
+### D-102 — Limite da espera pela conexão com o Redis
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a verificação da F5-02 mostrou que os tempos da D-094 não bastam enquanto o Gateway não tem conexão com o Redis. A fábrica de conexões do Lettuce abre a primeira conexão de forma síncrona, uma chamada por vez, nas threads que atendem HTTP. Com o contêiner do Redis parado, o nome `redis` deixa de existir na rede do Compose, e descobrir isso levou cerca de 4 s por tentativa. Num Gateway reiniciado nessa situação, cada requisição levou cerca de 4 s, uma rajada de 120 ficou presa por mais de 60 s e o contêiner ficou `unhealthy`. Se o Redis cai depois de conectado, isso não acontece: a resposta leva cerca de 0,25 s.
+- **Opções consideradas**: 1) limitar a espera no código do Gateway: a consulta ao Redis roda fora das threads HTTP e falha depois de um prazo total. 2) fazer o Gateway esperar o Redis para subir, no lugar da D-100: não cobre um Gateway reiniciado sozinho, e um Redis com problema impede a API de subir. 3) registrar como limite conhecido: a D-094 deixaria de valer nesse caso.
+- **Decisão**: (1), com a classe `TimeLimitedRedisTemplate` no lugar do `ReactiveStringRedisTemplate` do Spring Boot. O prazo é a soma dos dois tempos da D-094, 400 ms, sem propriedade nova. O `RedisRateLimiter` continua o mesmo e trata o prazo vencido como qualquer falha do Redis. O `RateLimitIT` ganha um teste com um servidor que aceita a conexão e nunca responde.
+- **Consequências**: + sem o Redis, o Gateway responde rápido também quando nunca chegou a se conectar, e o limite volta sozinho quando o Redis volta. − o Gateway tem mais uma classe própria, que depende de o `RedisRateLimiter` usar esse template. − a primeira requisição depois da subida pode passar sem limite, se a conexão demorar mais que o prazo.
+- **Y-statement**: no contexto de um Gateway que sobe com o Redis parado, diante de uma conexão síncrona que trava as threads HTTP, decidimos limitar a espera total no código para cumprir a D-094 em qualquer ordem de subida, aceitando uma classe própria no Gateway.
+- **Documentos afetados**: plano local de implementação (F5-02).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-103 — Ordem de criação dos eventos na outbox
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: no `./mvnw verify` da F5-02, o teste `OutboxMessagingIT.preservesOrderPerKey` falhou com eventos da mesma chave publicados fora de ordem, e voltou a falhar em 5 de 7 repetições. O código do `common` era o da `v0.2.0`. O poller publica em ordem de `created_at` e desempata pelo `id`, que é aleatório. O `created_at` vinha direto do relógio do Java, que no Windows avança em saltos medidos de 1 a 16 ms: eventos gravados no mesmo salto empatavam. No Linux, onde o Compose roda, o relógio é fino e o empate é improvável.
+- **Opções consideradas**: 1) o `OutboxWriter` garantir um `created_at` sempre crescente dentro de cada processo, somando 1 µs ao último valor quando o relógio não avança. 2) uma coluna de sequência em `outbox_events`, que também ordenaria eventos de instâncias diferentes, com migração nos dois serviços. 3) deixar o defeito registrado como pendência, com o build falhando às vezes no Windows.
+- **Decisão**: (1). O schema, o contrato dos eventos e a consulta do poller não mudam. O microssegundo é a precisão da coluna nos dois bancos. A correção é a tarefa F5-02A, com commit próprio.
+- **Consequências**: + eventos gravados pelo mesmo processo são publicados na ordem em que foram gravados, também quando o relógio da máquina volta. − duas instâncias do mesmo serviço ainda podem gravar o mesmo `created_at`; a entrega atual roda uma instância de cada. − se o relógio adiantar e for corrigido, os eventos seguintes ficam com horário adiantado até o relógio alcançá-los.
+- **Y-statement**: no contexto da publicação ordenada pela outbox, diante de um relógio que repete valores, decidimos tornar o `created_at` crescente no `OutboxWriter` para manter a ordem por chave sem mudar o schema, aceitando não ordenar eventos de instâncias diferentes.
+- **Documentos afetados**: `README.md` (contagem de testes) · plano local de implementação (F5-02A).
 - **ADR**: —
 - **Substitui**: —
