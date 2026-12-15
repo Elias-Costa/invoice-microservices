@@ -37,8 +37,13 @@ class GatewayRoutingTest {
   @LocalServerPort private int port;
   private WebTestClient client;
 
+  /**
+   * Redis points to a port without a server, so the test runs without Docker and on the production
+   * filters: the limiter lets every request through (D-094, D-099).
+   */
   @DynamicPropertySource
   static void serviceUrls(DynamicPropertyRegistry registry) {
+    registry.add("spring.data.redis.port", () -> 1);
     registry.add("invoice.stock.base-url", () -> url(STOCK.getAddress().getPort()));
     registry.add("invoice.billing.base-url", () -> url(BILLING.getAddress().getPort()));
   }
@@ -145,6 +150,18 @@ class GatewayRoutingTest {
   void rejectsPreflightForMethodsAndHeadersOutsideTheApiPolicy() {
     preflight(FRONTEND, "PATCH", "Content-Type").expectStatus().isForbidden();
     preflight(FRONTEND, "POST", "Authorization").expectStatus().isForbidden();
+  }
+
+  @Test
+  void routesWithoutALimitWhenRedisWasNeverAvailable() {
+    client
+        .get()
+        .uri(PRODUCTS)
+        .exchange()
+        .expectStatus()
+        .isOk()
+        .expectHeader()
+        .valueEquals("X-RateLimit-Remaining", "-1");
   }
 
   @Test

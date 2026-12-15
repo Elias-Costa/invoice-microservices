@@ -8,6 +8,15 @@ spring:
     gateway:
       server:
         webflux:
+          # Token bucket per route and client, counted in Redis (D-092, D-093). The exception of
+          # throwOnLimit becomes the 429 ProblemDetail in RateLimitProblemHandler (D-095).
+          default-filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientIpKeyResolver}"
+                redis-rate-limiter.replenishRate: ${invoice.rate-limit.replenish-rate}
+                redis-rate-limiter.burstCapacity: ${invoice.rate-limit.burst-capacity}
+                throwOnLimit: true
           routes:
             - id: stock-service
               uri: ${invoice.stock.base-url}
@@ -34,14 +43,30 @@ spring:
                   - Location
                   - X-Trace-Id
                 allowCredentials: false
+  data:
+    redis:
+      host: localhost
+      port: 6380
+      # Without Redis the limiter lets requests through (D-094). These timeouts keep them fast:
+      # the client would otherwise hold each one for 60 s.
+      connect-timeout: 200ms
+      timeout: 200ms
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+  health:
+    # Losing Redis only suspends the limit, so it must not turn the Gateway unhealthy (D-094).
+    redis:
+      enabled: false
 
 invoice:
+  rate-limit:
+    # Sustained requests per second, and how many an idle client may send at once (D-092).
+    replenish-rate: 20
+    burst-capacity: 40
   stock:
     base-url: http://localhost:8081
   billing:

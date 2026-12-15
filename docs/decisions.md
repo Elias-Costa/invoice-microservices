@@ -126,6 +126,15 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 | [D-088](#d-088--senha-de-root-do-mysql) | 2026-12-12 | Senha de root do MySQL | aceita | ADR-004 |
 | [D-089](#d-089--estoque-em-mysql-no-modelo-de-dados) | 2026-12-12 | Estoque em MySQL no modelo de dados | aceita | — |
 | [D-090](#d-090--comentário-do-script-de-init-do-postgresql) | 2026-12-12 | Comentário do script de init do PostgreSQL | aceita | — |
+| [D-091](#d-091--limite-de-taxa-com-redis-no-gateway) | 2026-12-15 | Limite de taxa com Redis no Gateway | aceita | ADR-021 |
+| [D-092](#d-092--valores-e-contagem-do-limite-de-taxa) | 2026-12-15 | Valores e contagem do limite de taxa | aceita | ADR-021 |
+| [D-093](#d-093--identificação-do-cliente-no-limite-de-taxa) | 2026-12-15 | Identificação do cliente no limite de taxa | aceita | ADR-021 |
+| [D-094](#d-094--redis-fora-do-ar) | 2026-12-15 | Redis fora do ar | aceita | ADR-021 |
+| [D-095](#d-095--resposta-429-do-gateway) | 2026-12-15 | Resposta `429` do Gateway | aceita | ADR-021 |
+| [D-096](#d-096--dependências-e-contêiner-do-redis) | 2026-12-15 | Dependências e contêiner do Redis | aceita | ADR-021 |
+| [D-097](#d-097--tag-v030-para-o-limite-de-taxa) | 2026-12-15 | Tag `v0.3.0` para o limite de taxa | aceita | — |
+| [D-098](#d-098--cabeçalhos-do-limite-de-taxa) | 2026-12-15 | Cabeçalhos do limite de taxa | aceita | ADR-021 |
+| [D-099](#d-099--teste-de-rotas-do-gateway-sem-redis) | 2026-12-15 | Teste de rotas do Gateway sem Redis | aceita | — |
 
 ---
 
@@ -1397,5 +1406,131 @@ Registro corrente e cronológico das decisões tomadas durante o projeto: dúvid
 - **Consequências**: + nenhum arquivo do repositório cita o contêiner removido. − a F4-03 altera um arquivo além dos listados na Entrega.
 - **Y-statement**: no contexto da remoção do `postgres-stock`, diante de um comentário que o cita, decidimos corrigi-lo na mesma tarefa para manter a infra coerente, aceitando ampliar a Entrega em um comentário.
 - **Documentos afetados**: `infra/postgres/init-db.sh` · plano local de implementação (F4-03).
+- **ADR**: —
+- **Substitui**: —
+
+### D-091 — Limite de taxa com Redis no Gateway
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a API não tem login (D-029) nem limite de requisições. O projeto passa a incluir um uso de Redis com justificativa técnica, sem necessidade de negócio por trás. A D-029 encerrou a implementação na F1, com a D-072 como única exceção até aqui.
+- **Opções consideradas**: 1) limite de taxa no `api-gateway`, com a contagem no Redis: um contador que pode se perder sem dano e que vale para todas as instâncias do Gateway. 2) cache de produtos no Faturamento: contraria a ADR-011, que não prevê réplica local de produtos, e um produto desativado poderia entrar numa nota enquanto o Estoque está fora do ar. 3) idempotência HTTP ou deduplicação de eventos no Redis: hoje a chave e o evento são gravados na mesma transação do negócio, e no Redis uma queda entre as duas gravações deixaria uma sem a outra.
+- **Decisão**: (1). É uma nova exceção à D-029, restrita ao Gateway. As opções 2 e 3 ficam descartadas.
+- **Consequências**: + a API ganha proteção contra excesso de requisições por cliente, com contagem compartilhada entre instâncias. − a stack local ganha um contêiner e o Gateway passa a depender de uma infraestrutura externa, com o comportamento em caso de falha definido na D-094.
+- **Y-statement**: no contexto de uma API sem login nem limite, diante do interesse em mostrar Redis com uso justificado, decidimos limitar a taxa no Gateway com a contagem no Redis para proteger os serviços sem mover dados transacionais, aceitando mais um contêiner na stack.
+- **Documentos afetados**: `requisitos.md` §7.3, §7.4, §8.1, §8.2, §8.8, §8.13, §11 e §14 (F5-01 e F5-02) · `docs/adr/0021-limite-de-taxa-com-redis.md` (F5-01) · plano local de implementação (Fase 5).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-092 — Valores e contagem do limite de taxa
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a D-091 define o limite no Gateway, mas não o algoritmo nem os valores. O acompanhamento da impressão faz uma consulta a cada 1,5 s por até 30 s, e as telas fazem poucas requisições por ação.
+- **Opções consideradas**: 1) `RequestRateLimiter` do Spring Cloud Gateway com `RedisRateLimiter`: balde de fichas num script Lua executado dentro do Redis, sem código de contagem no projeto. 2) filtro próprio, com controle total do algoritmo e mais código para manter e testar.
+- **Decisão**: (1), com 20 requisições por segundo (`replenishRate`) e rajada de 40 (`burstCapacity`), contadas por rota e por cliente. O filtro é declarado em `default-filters` e vale para as duas rotas. Estoque e Faturamento têm contagens separadas.
+- **Consequências**: + ler e gravar o saldo acontece num passo só, então requisições simultâneas não usam o mesmo saldo. − os valores foram escolhidos com folga sobre o uso das telas e não medidos sob carga.
+- **Y-statement**: no contexto do limite no Gateway, diante da escolha entre um filtro pronto e um próprio, decidimos usar o `RequestRateLimiter` com 20 por segundo e rajada de 40 para ter uma contagem atômica sem código próprio, aceitando valores escolhidos sem medição.
+- **Documentos afetados**: `requisitos.md` §7.4 (F5-01).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-093 — Identificação do cliente no limite de taxa
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: sem login, o Gateway só distingue clientes pelo endereço de rede. Atrás do Nginx do frontend, o endereço da conexão é sempre o do Nginx. O Nginx acrescenta o endereço de quem chamou ao fim do `X-Forwarded-For` e preserva os valores que o cliente enviou.
+- **Opções consideradas**: 1) o último endereço do `X-Forwarded-For`, escrito pelo Nginx, ou o endereço da conexão quando o cabeçalho não existe. 2) o primeiro endereço do cabeçalho: vem do cliente e pode ser trocado a cada requisição para fugir do limite. 3) só o endereço da conexão: todos os usuários do frontend dividiriam uma contagem.
+- **Decisão**: (1), com `XForwardedRemoteAddressResolver.maxTrustedIndex(1)`.
+- **Consequências**: + um endereço forjado no começo do cabeçalho não muda a contagem. − pessoas atrás do mesmo IP dividem o limite; com o login da F2, a chave passaria a ser o usuário do token. − quem chama o Gateway direto na porta 8080 pode forjar o cabeçalho; no Compose, ela só é publicada em `127.0.0.1` (D-018). − na demonstração local, o Docker apresenta todos os clientes com o mesmo IP.
+- **Y-statement**: no contexto de uma API sem login atrás do Nginx, diante de um cabeçalho que o cliente pode forjar, decidimos usar só o endereço escrito pelo Nginx para que o limite não seja contornado, aceitando que clientes com o mesmo IP dividam a contagem.
+- **Documentos afetados**: `requisitos.md` §7.4 (F5-01).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-094 — Redis fora do ar
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: com a D-091, toda requisição à API consulta o Redis. Se ele cair, o `RedisRateLimiter` registra o erro e deixa a requisição passar, mas só depois do tempo de espera do cliente Redis, que é longo por padrão. O indicador do Redis no Actuator deixaria o Gateway `unhealthy` no Compose.
+- **Opções consideradas**: 1) deixar passar sem limite, com tempos curtos e o Redis fora do health do Gateway. 2) recusar as requisições enquanto o Redis estiver fora: protege do abuso, mas uma falha no contador derruba a API inteira.
+- **Decisão**: (1), com 200 ms para conectar e 200 ms por comando, e `management.health.redis.enabled: false`.
+- **Consequências**: + uma queda do Redis não tira a API do ar. − durante a queda não há limite, cada requisição pode esperar até cerca de 200 ms a mais, e o Gateway registra um erro por requisição.
+- **Y-statement**: no contexto de um limitador que depende do Redis, diante da queda dele, decidimos atender sem limite e responder rápido para manter a API no ar, aceitando ficar sem proteção contra excesso durante a queda.
+- **Documentos afetados**: `requisitos.md` §7.3 (F5-01) e §8.13 (F5-02).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-095 — Resposta `429` do Gateway
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o catálogo de erros de `requisitos.md` §8.8 não prevê `429`, e o limitador responde com esse status sem corpo. RNF-OBS-05 pede o `traceId` no `ProblemDetail`.
+- **Opções consideradas**: 1) `application/problem+json` no formato do §8.8, com um `type` novo. 2) manter o `429` sem corpo, sem código próprio, fora do padrão de erros do projeto.
+- **Decisão**: (1). `type` `urn:problem-type:rate-limit-exceeded`, com os campos do §8.8, o `traceId` do `TraceIdFilter` e o cabeçalho `Retry-After: 1`. O filtro usa `throwOnLimit: true`, e um tratador no Gateway converte a exceção.
+- **Consequências**: + o cliente trata o `429` como os outros erros da API e sabe quando tentar de novo. − o Gateway passa a produzir um `ProblemDetail` próprio, porque o tratador do `common` é da pilha Servlet e não serve ao WebFlux.
+- **Y-statement**: no contexto do catálogo de erros da API, diante de um `429` sem corpo, decidimos responder no formato do projeto para manter um só padrão de erro, aceitando um tratador próprio no Gateway.
+- **Documentos afetados**: `requisitos.md` §8.8 (F5-01).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-096 — Dependências e contêiner do Redis
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o Gateway não tem cliente Redis nem Testcontainers, e o Compose não tem Redis. O `RedisRateLimiter` exige o cliente reativo.
+- **Opções consideradas**: para a imagem, 1) `redis` 8 em alpine, com versão fixa. 2) Valkey, substituto com licença BSD, menos conhecido. Para o teste, 1) `GenericContainer` com a imagem do Compose. 2) um módulo do Testcontainers próprio para Redis, que seria uma biblioteca nova.
+- **Decisão**: (1) nos dois casos. `spring-boot-starter-data-redis-reactive` na versão do Spring Boot; em teste, `spring-boot-testcontainers` e `testcontainers-junit-jupiter`, já usados pelos serviços. No Compose, `redis:8.12.2-alpine` na rede `internal`, publicado em `127.0.0.1:6380`, sem volume. O `RateLimitIT` usa a mesma imagem.
+- **Consequências**: + o teste roda na versão de Redis da stack, e nenhuma versão nova entra no POM. − recriar o contêiner zera as contagens, sem dano. − a versão da imagem precisa ser atualizada em dois lugares, no Compose e no teste.
+- **Y-statement**: no contexto da inclusão do Redis, diante das opções de imagem e de teste, decidimos usar o Redis 8 com versão fixa e os módulos de teste já presentes para não acrescentar bibliotecas, aceitando repetir a versão da imagem no teste.
+- **Documentos afetados**: `backend/api-gateway/pom.xml` (F5-01) · `docker-compose.yml` e `requisitos.md` §8.2 e §8.13 (F5-02).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-097 — Tag `v0.3.0` para o limite de taxa
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: a Fase 5 acrescenta o limite de taxa à pilha da `v0.2.0`. A D-087 reservou a `v0.3.0` para o fechamento da F2, que continua como evolução possível (D-029).
+- **Opções consideradas**: 1) `v0.3.0`, versão minor: a API ganha uma resposta nova. 2) nenhuma tag nova: a `main` passa a divergir da `v0.2.0` sem marco.
+- **Decisão**: (1). No plano local, a F2-15 passa a reservar a `v0.4.0`. O humano cria a tag depois do commit da F5-02.
+- **Consequências**: + a versão publicada corresponde à pilha que ela descreve. − a numeração reservada para a F2 muda de novo no plano local.
+- **Y-statement**: no contexto do fechamento da Fase 5, diante de uma pilha diferente da `v0.2.0`, decidimos marcar a entrega como `v0.3.0` para que a tag corresponda ao que roda, aceitando renumerar a reserva da F2.
+- **Documentos afetados**: `requisitos.md` (cabeçalho, §8.2 e §11) e `README.md` (F5-02) · plano local de implementação (F5-02 e F2-15).
+- **ADR**: —
+- **Substitui**: —
+
+### D-098 — Cabeçalhos do limite de taxa
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o `RedisRateLimiter` acrescenta quatro cabeçalhos a toda resposta das rotas: `X-RateLimit-Remaining`, `X-RateLimit-Replenish-Rate`, `X-RateLimit-Burst-Capacity` e `X-RateLimit-Requested-Tokens`. Eles mudam o contrato REST, e as D-091 a D-097 não tratam deles.
+- **Opções consideradas**: 1) manter e documentar: o cliente vê quanto resta e, sem o Redis, `X-RateLimit-Remaining` vale `-1`. 2) desligar com `include-headers: false`: contrato menor, mas a passagem livre da D-094 só poderia ser provada pela ausência de `429`.
+- **Decisão**: (1). Os cabeçalhos não entram na lista exposta pelo CORS (D-059), porque o frontend não os lê.
+- **Consequências**: + o teste e o roteiro de demonstração conferem pelo `-1` que a requisição passou sem limite. − a resposta revela a configuração do limite e se o Redis está fora do ar.
+- **Y-statement**: no contexto das respostas do Gateway, diante de cabeçalhos que o limitador acrescenta sozinho, decidimos mantê-los e documentá-los para que o cliente e os testes vejam o estado do limite, aceitando revelar essa configuração.
+- **Documentos afetados**: `requisitos.md` §8.8 (F5-01).
+- **ADR**: ADR-021
+- **Substitui**: —
+
+### D-099 — Teste de rotas do Gateway sem Redis
+
+- **Data**: 2026-12-15
+- **Status**: aceita
+- **Decisor**: humano (proposta: agente)
+- **Contexto**: o `GatewayRoutingTest` roda sem Docker (D-058). Com o limitador em `default-filters`, toda rota passa a consultar o Redis.
+- **Opções consideradas**: 1) apontar o Redis do teste para uma porta sem servidor: a configuração testada é a de produção, e a D-094 deixa as requisições passarem. 2) criar uma propriedade que liga ou desliga o filtro: teste mais rápido e log limpo, com uma configuração que só existiria para o teste.
+- **Decisão**: (1).
+- **Consequências**: + o teste também prova que o Gateway sobe e encaminha requisições sem Redis. − cada requisição do teste pode esperar até cerca de 200 ms e registra um erro no log.
+- **Y-statement**: no contexto de um teste de rotas sem Docker, diante de um filtro que consulta o Redis, decidimos usar uma porta sem servidor para testar a configuração de produção, aceitando erros esperados no log do teste.
+- **Documentos afetados**: plano local de implementação (F5-01).
 - **ADR**: —
 - **Substitui**: —

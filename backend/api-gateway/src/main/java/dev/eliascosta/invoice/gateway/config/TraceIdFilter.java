@@ -13,7 +13,7 @@ import reactor.core.publisher.Mono;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class TraceIdFilter implements WebFilter {
 
-  private static final String TRACE_ID_HEADER = "X-Trace-Id";
+  static final String TRACE_ID_HEADER = "X-Trace-Id";
 
   @Override
   public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {

@@ -641,6 +641,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | RNF-RES-04 | `OptimisticLockException` em consumidores é tratada com retry local (3×) antes de propagar. |
 | RNF-RES-05 | Serviços iniciam mesmo com Kafka/Keycloak temporariamente indisponíveis e se reconectam automaticamente; healthcheck reflete o estado. |
 | RNF-RES-06 | Docker Compose declara `healthcheck` e `depends_on: condition: service_healthy` para ordenação de subida. |
+| RNF-RES-07 | Sem o Redis, o Gateway sobe e atende sem limite de taxa, com espera de 200 ms para conectar e por comando. O healthcheck do Gateway não depende do Redis (D-094). |
 
 ### 7.4 Segurança (RNF-SEC)
 
@@ -654,6 +655,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | RNF-SEC-06 | Segredos (client secret, senhas de banco) via variáveis de ambiente; valores de desenvolvimento em `.env.example`; nenhum segredo real versionado. |
 | RNF-SEC-07 | Bean Validation em todas as entradas; erros de validação nunca expõem detalhes internos (stack, SQL). |
 | RNF-SEC-08 | Endpoints `/actuator/**` expõem apenas `health`, `info`, `prometheus`; demais desabilitados. |
+| RNF-SEC-09 | O Gateway limita as requisições por cliente e por rota a 20 por segundo, com rajada de 40, numa contagem no Redis compartilhada entre instâncias. Acima do limite, responde `429` com `Retry-After` (D-091 a D-093, D-095). |
 
 ### 7.5 Observabilidade (RNF-OBS)
 
@@ -717,6 +719,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | Resiliência | Resilience4j (spring-boot starter) | Circuit breaker, retry, time limiter, métricas prontas |
 | Persistência | MySQL 8.4 LTS (Estoque), PostgreSQL 16 (Faturamento), Hibernate 7, Flyway | Banco por serviço com persistência poliglota (ADR-004); sequences no Faturamento; constraints; migrações versionadas |
 | Mensageria | Apache Kafka (KRaft, sem ZooKeeper) | Log durável, replay, particionamento por chave; muito valorizado em vagas |
+| Limite de taxa | Redis 8, com o `RequestRateLimiter` do Spring Cloud Gateway | Contagem atômica e compartilhada entre instâncias do Gateway (ADR-021) |
 | Identidade (F2) | Keycloak 26 | OIDC/OAuth2 completo, realm exportável, client credentials |
 | Mapeamento | MapStruct | Mapeamento explícito gerado em compile-time |
 | Validação | Jakarta Bean Validation (Hibernate Validator) | Validação declarativa |
@@ -725,7 +728,7 @@ Teste automatizado reproduz o cenário com dois threads e `CountDownLatch` sobre
 | Observabilidade | Micrometer e exposição de métricas pelo Actuator na F1. Tracing com Brave, stack Prometheus/Grafana/Zipkin e Logstash Logback Encoder previstos na F2 | Métricas de serviço e evolução para tracing distribuído |
 | Documentação de API (F2) | springdoc-openapi, AsyncAPI | Geração automática e contrato de eventos |
 | Build | Maven 3.9 multi-módulo (wrapper) | Mais reconhecido em vagas Java |
-| Testes backend | JUnit Jupiter, Mockito, AssertJ, Spring Boot Test, Testcontainers (MySQL, PostgreSQL e Kafka), ArchUnit e JaCoCo. Spring Cloud Contract previsto na F2 | Cobertura em múltiplos níveis |
+| Testes backend | JUnit Jupiter, Mockito, AssertJ, Spring Boot Test, Testcontainers (MySQL, PostgreSQL, Kafka e Redis), ArchUnit e JaCoCo. Spring Cloud Contract previsto na F2 | Cobertura em múltiplos níveis |
 | Frontend | Angular 22 (standalone, signals, control flow), TypeScript strict, RxJS 7 | Angular moderno |
 | UI | Angular Material 22, Angular CDK | Componentes acessíveis e reconhecíveis |
 | Autenticação frontend (F2) | keycloak-angular + keycloak-js | Integração com PKCE, guards e interceptor |
@@ -1020,10 +1023,20 @@ Todo erro retorna `application/problem+json`:
 | `insufficient-stock` | 422 | RN-02 |
 | `idempotency-key-payload-mismatch` | 422 | RN-16 |
 | `data-integrity-violation` | 422 | Outra violação de constraint no banco não tratada pela aplicação (no PostgreSQL, FK `23503`, CHECK `23514` e NOT NULL `23502`; no MySQL, FK `1451`/`1452` e NOT NULL `1048` com SQLState `23000`, e CHECK `3819`) — rede de segurança (D-011, D-085) |
+| `rate-limit-exceeded` | 429 | Limite de taxa do Gateway (RNF-SEC-09), com o cabeçalho `Retry-After: 1` (D-095) |
 | `stock-service-unavailable` | 503 | Circuit breaker aberto / timeout |
 | `internal-error` | 500 | Não mapeado (detalhe genérico; stack só no log) |
 
-Implementação: `@RestControllerAdvice` estendendo `ResponseEntityExceptionHandler`, com mapeamento de exceções de domínio → `ProblemDetail`; base no módulo `common`.
+Implementação: `@RestControllerAdvice` estendendo `ResponseEntityExceptionHandler`, com mapeamento de exceções de domínio → `ProblemDetail`; base no módulo `common`. O Gateway usa WebFlux e tem um tratador próprio, só para o `429`.
+
+Toda resposta das rotas do Gateway traz o estado do limite de taxa em quatro cabeçalhos (D-098):
+
+| Cabeçalho | Conteúdo |
+|---|---|
+| `X-RateLimit-Remaining` | Requisições que o cliente ainda pode fazer agora; `-1` quando o Redis está fora do ar e o limite não é aplicado (RNF-RES-07) |
+| `X-RateLimit-Replenish-Rate` | Requisições por segundo |
+| `X-RateLimit-Burst-Capacity` | Rajada máxima |
+| `X-RateLimit-Requested-Tokens` | Quanto cada requisição consome do limite |
 
 ### 8.9 Idempotência HTTP
 
